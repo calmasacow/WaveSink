@@ -1,0 +1,117 @@
+.waveflow {
+  --content-w: 1500px;
+}
+.flow-clear {
+  margin-left: auto;
+  padding: 5px 10px;
+  color: var(--fg-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-popover);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  font-size: var(--fs-caption);
+}
+.flow-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: var(--sp-7);
+}
+.flow-board {
+  min-width: 720px;
+  max-width: var(--content-w);
+  margin: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6% minmax(0, 1fr) 6% minmax(0, 1fr) 6% minmax(0, 1fr);
+  align-items: start;
+}
+.flow-board h2 {
+  grid-row: 1;
+  margin: 0 0 16px;
+  color: var(--fg-secondary);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+}
+.flow-board section,
+.flow-wires {
+  grid-row: 2;
+}
+.flow-node {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 10px;
+  text-align: left;
+  color: var(--fg-primary);
+  background: var(--bg-surface);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.flow-node:hover,
+.flow-clear:hover {
+  background: var(--bg-surface-hover);
+}
+.flow-node[aria-pressed="true"] {
+  border-color: var(--accent-hover);
+  background: var(--accent-light);
+}
+.flow-node[data-dim="true"] {
+  opacity: 0.42;
+}
+.flow-node:focus-visible,
+.flow-clear:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
+  opacity: 1;
+}
+.flow-icon {
+  flex: 0 0 24px;
+  display: grid;
+  place-items: center;
+}
+.flow-icon img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+.flow-copy {
+  min-width: 0;
+}
+.flow-copy strong,
+.flow-copy small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.flow-copy strong {
+  font-size: var(--fs-meta);
+}
+.flow-copy small,
+.flow-empty {
+  color: var(--fg-muted);
+  font-size: var(--fs-caption);
+}
+.flow-wires {
+  width: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  color: #02ccfc;
+  pointer-events: none;
+}
+.flow-wires.stage-1 {
+  color: #ffd800;
+}
+.flow-wires.stage-2 {
+  color: #fb1cfb;
+}
+.flow-highlight {
+  stroke-width: 3.4;
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-pulse {
+    display: none;
+  }
+}

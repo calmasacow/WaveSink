@@ -36,6 +36,8 @@ export interface VirtualSink {
 }
 
 export interface OutputDevice {
+  is_default?: boolean;
+  is_virtual?: boolean;
   index: number;
   name: string;
   description: string;

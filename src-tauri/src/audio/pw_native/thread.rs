@@ -915,6 +915,20 @@ fn fallback_sink(s: &State) -> Option<u32> {
     )
 }
 
+/// Physical target used for both follow-default links and the device list.
+fn resolve_default_output(s: &State) -> Option<u32> {
+    s.default_sink_name
+        .as_ref()
+        .filter(|name| !is_own_sink(name))
+        .and_then(|name| {
+            s.nodes
+                .values()
+                .find(|n| n.media_class == SINK_CLASS && n.props.get("node.name") == Some(name))
+        })
+        .map(|n| n.id)
+        .or_else(|| fallback_sink(s))
+}
+
 /// Create link objects for `pairs` between two nodes; returns the proxies.
 fn create_links(
     core: &CoreRc,
@@ -1237,15 +1251,7 @@ fn ensure_all_links(state: &Rc<RefCell<State>>) {
         .cloned()
         .collect();
 
-    // What a mix bound to "System default" plays to: the default output, or
-    // the best available device when that has no live node.
-    let default_output = s
-        .default_sink_name
-        .as_ref()
-        .filter(|name| !is_own_sink(name))
-        .and_then(|name| node_ids.get(name))
-        .copied()
-        .or_else(|| fallback_sink(&s));
+    let default_output = resolve_default_output(&s);
 
     ensure_capture_first(&core, &mut s, &node_ids, default_output);
 
@@ -1559,6 +1565,7 @@ fn handle_cmd(state: &Rc<RefCell<State>>, registry: &RegistryRc, cmd: Cmd) {
         }
         Cmd::ListOutputs { reply } => {
             let s = state.borrow();
+            let default_output = resolve_default_output(&s);
             let outputs = s
                 .nodes
                 .values()
@@ -1572,6 +1579,8 @@ fn handle_cmd(state: &Rc<RefCell<State>>, registry: &RegistryRc, cmd: Cmd) {
                             .is_some_and(|name| is_own_sink(name))
                 })
                 .map(|n| OutputDevice {
+                    is_default: default_output == Some(n.id),
+                    is_virtual: false,
                     index: n.id,
                     alsa_card: n
                         .props
@@ -1858,6 +1867,8 @@ fn handle_cmd(state: &Rc<RefCell<State>>, registry: &RegistryRc, cmd: Cmd) {
                 .values()
                 .filter(|n| n.media_class == SOURCE_CLASS || n.media_class == VIRTUAL_SOURCE_CLASS)
                 .map(|n| OutputDevice {
+                    is_default: false,
+                    is_virtual: n.media_class == VIRTUAL_SOURCE_CLASS,
                     index: n.id,
                     alsa_card: n
                         .props

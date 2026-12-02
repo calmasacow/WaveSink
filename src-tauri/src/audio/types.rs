@@ -336,6 +336,10 @@ pub struct VirtualSink {
 /// A physical audio output device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutputDevice {
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub is_virtual: bool,
     pub index: u32,
     pub name: String,
     pub description: String,

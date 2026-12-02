@@ -10,9 +10,12 @@ import { Tooltip } from "./components/Tooltip";
 import { useAudio } from "./hooks/useAudio";
 import { useMixerStore } from "./store/mixer";
 
+import { WaveFlow } from "./components/WaveFlow";
+
 const NAV = [
   { id: "mixer", icon: "graphic_eq", label: "Mixer" },
   { id: "apps", icon: "grid_view", label: "Apps" },
+  { id: "flow", icon: "account_tree", label: "WaveFlow" },
 ] as const;
 
 type NavId = (typeof NAV)[number]["id"] | "settings";
@@ -34,6 +37,7 @@ export default function App() {
   let screen;
   if (nav === "mixer") screen = <RoutingTable />;
   else if (nav === "apps") screen = <AppList />;
+  else if (nav === "flow") screen = <WaveFlow />;
   else screen = <SettingsScreen />;
 
   return (

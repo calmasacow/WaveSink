@@ -14,6 +14,7 @@ export function useAudio() {
   const initialize = useMixerStore((s) => s.initialize);
   const fetchAppStreams = useMixerStore((s) => s.fetchAppStreams);
   const fetchOutputs = useMixerStore((s) => s.fetchOutputs);
+  const fetchInputDevices = useMixerStore((s) => s.fetchInputDevices);
   const fetchSeenApps = useMixerStore((s) => s.fetchSeenApps);
   const outputDevices = useMixerStore((s) => s.outputDevices);
   const profiles = useMixerStore((s) => s.profiles);
@@ -25,6 +26,7 @@ export function useAudio() {
     const poll = () => {
       void fetchAppStreams();
       void fetchOutputs();
+      void fetchInputDevices();
       void fetchSeenApps();
     };
     const start = () => {
@@ -48,7 +50,7 @@ export function useAudio() {
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [initialize, fetchAppStreams, fetchOutputs, fetchSeenApps]);
+  }, [initialize, fetchAppStreams, fetchOutputs, fetchInputDevices, fetchSeenApps]);
 
   // Meter scale and rates from prefs.
   useEffect(() => {

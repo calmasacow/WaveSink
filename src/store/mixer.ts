@@ -491,7 +491,7 @@ export const useMixerStore = create<MixerStore>((set, get) => ({
   fetchInputDevices: async () => {
     try {
       const inputDevices = await invoke<OutputDevice[]>("get_input_devices");
-      set({ inputDevices });
+      if (!jsonEqual(get().inputDevices, inputDevices)) set({ inputDevices });
     } catch (e) {
       set({ error: String(e) });
     }
