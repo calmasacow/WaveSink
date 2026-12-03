@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::audio::presets::{EqPreset, PRESET_SCHEMA};
 use crate::error::SinkError;
+#[cfg(any(feature = "tauri-ui", test))]
 use crate::persistence::profiles::sanitize_name;
 
 fn presets_dir() -> Result<PathBuf, SinkError> {
@@ -45,6 +46,7 @@ pub fn list() -> Result<Vec<EqPreset>, SinkError> {
     Ok(presets)
 }
 
+#[cfg(any(feature = "tauri-ui", test))]
 pub fn save(preset: &EqPreset) -> Result<(), SinkError> {
     let name = sanitize_name(&preset.name)?;
     if preset.bands.is_empty() {
@@ -58,6 +60,7 @@ pub fn save(preset: &EqPreset) -> Result<(), SinkError> {
     Ok(())
 }
 
+#[cfg(any(feature = "tauri-ui", test))]
 pub fn delete(name: &str) -> Result<(), SinkError> {
     let name = sanitize_name(name)?;
     let path = presets_dir()?.join(format!("{name}.json"));

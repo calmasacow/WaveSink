@@ -1,0 +1,19 @@
+[package]
+name = "wavesink-gpui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[[bin]]
+name = "wavesink-gpui"
+path = "src/main.rs"
+
+[dependencies]
+ely-gpui-component = { git = "https://github.com/calmasacow/Ely-GPUI-Components", rev = "196d0fc156e620bb4fc8cfc2744b543d9e0665d4" }
+gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace]

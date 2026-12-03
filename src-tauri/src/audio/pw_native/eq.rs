@@ -6,15 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize,
 
 use crate::audio::types::{EqBand, EqBandKind, EqConfig, MAX_EQ_BANDS};
 
-/// Biquad transfer-function coefficients, normalized so a0 == 1.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BiquadCoeffs {
-    pub b0: f32,
-    pub b1: f32,
-    pub b2: f32,
-    pub a1: f32,
-    pub a2: f32,
-}
+pub use crate::equalizer::BiquadCoeffs;
 
 impl BiquadCoeffs {
     /// Pass-through (unity) filter.
@@ -25,91 +17,6 @@ impl BiquadCoeffs {
             b2: 0.0,
             a1: 0.0,
             a2: 0.0,
-        }
-    }
-
-    /// RBJ Audio EQ Cookbook design. For shelves, `q` is the shelf slope S, not
-    /// resonance Q - one field, two meanings (see `EqBand::q`).
-    pub fn design(kind: EqBandKind, freq_hz: f32, gain_db: f32, q: f32, sample_rate: f32) -> Self {
-        // Guard the math: freq below Nyquist, q positive - last line of defense
-        // against a divide-by-zero (config clamps handle real input).
-        let freq = freq_hz.clamp(1.0, sample_rate * 0.49);
-        let q = q.max(0.01);
-        let w0 = 2.0 * std::f32::consts::PI * freq / sample_rate;
-        let (sin_w0, cos_w0) = w0.sin_cos();
-        let a = 10.0f32.powf(gain_db / 40.0);
-
-        let (b0, b1, b2, a0, a1, a2) = match kind {
-            EqBandKind::Peaking => {
-                let alpha = sin_w0 / (2.0 * q);
-                (
-                    1.0 + alpha * a,
-                    -2.0 * cos_w0,
-                    1.0 - alpha * a,
-                    1.0 + alpha / a,
-                    -2.0 * cos_w0,
-                    1.0 - alpha / a,
-                )
-            }
-            EqBandKind::LowShelf | EqBandKind::HighShelf => {
-                // Shelf slope form: alpha from S, the cookbook's
-                // "shelf slope" parameterization.
-                let s = q;
-                let alpha = sin_w0 / 2.0 * ((a + 1.0 / a) * (1.0 / s - 1.0) + 2.0).max(0.0).sqrt();
-                let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
-                let (ap1, am1) = (a + 1.0, a - 1.0);
-                if kind == EqBandKind::LowShelf {
-                    (
-                        a * (ap1 - am1 * cos_w0 + two_sqrt_a_alpha),
-                        2.0 * a * (am1 - ap1 * cos_w0),
-                        a * (ap1 - am1 * cos_w0 - two_sqrt_a_alpha),
-                        ap1 + am1 * cos_w0 + two_sqrt_a_alpha,
-                        -2.0 * (am1 + ap1 * cos_w0),
-                        ap1 + am1 * cos_w0 - two_sqrt_a_alpha,
-                    )
-                } else {
-                    (
-                        a * (ap1 + am1 * cos_w0 + two_sqrt_a_alpha),
-                        -2.0 * a * (am1 + ap1 * cos_w0),
-                        a * (ap1 + am1 * cos_w0 - two_sqrt_a_alpha),
-                        ap1 - am1 * cos_w0 + two_sqrt_a_alpha,
-                        2.0 * (am1 - ap1 * cos_w0),
-                        ap1 - am1 * cos_w0 - two_sqrt_a_alpha,
-                    )
-                }
-            }
-            EqBandKind::LowPass => {
-                let alpha = sin_w0 / (2.0 * q);
-                let b1 = 1.0 - cos_w0;
-                (
-                    b1 / 2.0,
-                    b1,
-                    b1 / 2.0,
-                    1.0 + alpha,
-                    -2.0 * cos_w0,
-                    1.0 - alpha,
-                )
-            }
-            EqBandKind::HighPass => {
-                let alpha = sin_w0 / (2.0 * q);
-                let b1 = 1.0 + cos_w0;
-                (
-                    b1 / 2.0,
-                    -b1,
-                    b1 / 2.0,
-                    1.0 + alpha,
-                    -2.0 * cos_w0,
-                    1.0 - alpha,
-                )
-            }
-        };
-
-        Self {
-            b0: b0 / a0,
-            b1: b1 / a0,
-            b2: b2 / a0,
-            a1: a1 / a0,
-            a2: a2 / a0,
         }
     }
 }

@@ -1,27 +1,41 @@
 mod audio;
 mod commands;
 mod control;
+#[path = "../../shared/equalizer.rs"]
+mod equalizer;
 mod error;
+mod host;
 mod hotkeys;
 mod mixer;
 mod omarchy;
 mod persistence;
 pub(crate) mod routing_model;
+#[cfg(not(feature = "tauri-ui"))]
+mod service;
 mod state;
+#[cfg(feature = "tauri-ui")]
 mod webkit;
+#[cfg(not(feature = "tauri-ui"))]
+pub use service::run;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "tauri-ui")]
 use tauri::menu::{CheckMenuItem, Menu, MenuItem}; // CheckMenuItem: profile rows
+#[cfg(feature = "tauri-ui")]
 use tauri::tray::TrayIconBuilder;
+#[cfg(feature = "tauri-ui")]
 use tauri::{Emitter, Manager, WindowEvent};
 
+#[cfg(feature = "tauri-ui")]
 use audio::backend::AudioBackend;
 use audio::pw_native::levels::LevelStore;
 use audio::pw_native::PipeWireBackend;
+use host::Host;
+#[cfg(feature = "tauri-ui")]
 use state::AppState;
 
 const SET_MIX_VOLUME_FLAG: &str = "--set-mix-volume";
@@ -96,6 +110,7 @@ fn connect_pipewire() -> Result<PipeWireBackend, error::SinkError> {
 
 /// Explain a missing audio engine in a dialog, then quit: a mixer that cannot
 /// reach PipeWire would only look like it works.
+#[cfg(feature = "tauri-ui")]
 fn show_engine_error(detail: &str) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     let message = format!(
@@ -121,6 +136,7 @@ fn show_engine_error(detail: &str) {
     }
 }
 
+#[cfg(feature = "tauri-ui")]
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(at) = args.iter().position(|a| a == "--omarchy-panel") {
@@ -138,6 +154,32 @@ pub fn run() {
         }
         return;
     }
+    let Some(path) = control::socket_path() else {
+        eprintln!("wavesink: no runtime directory for the control socket");
+        return;
+    };
+    let (_engine_lock, listener) = match control::claim(&path) {
+        Ok(claim) => claim,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::AddrInUse
+            ) =>
+        {
+            if let Err(error) = control::forward_launch(
+                &path,
+                parse_set_mix_volume(&args),
+                !args.iter().any(|arg| arg == "--minimized"),
+            ) {
+                eprintln!("wavesink: could not reach the running engine: {error}");
+            }
+            return;
+        }
+        Err(error) => {
+            eprintln!("wavesink: control socket {}: {error}", path.display());
+            return;
+        }
+    };
     // WaveSink is a PipeWire graph; without it there is nothing to run. At
     // login PipeWire can still be starting, so give it a few seconds.
     let backend = match connect_pipewire() {
@@ -267,12 +309,17 @@ pub fn run() {
             if let Err(error) = persistence::autostart::migrate_legacy_unit() {
                 eprintln!("wavesink: autostart migration failed: {error}");
             }
+            persistence::wireplumber::remove_stale();
+            if let Err(error) = commands::devices::initialize_graph(app.state::<AppState>().inner())
+            {
+                eprintln!("wavesink: audio graph initialization failed: {error}");
+            }
             build_tray(app)?;
             {
                 let prefs = app.state::<AppState>().lock_mixer()?.prefs.clone();
                 set_meter_rates(prefs.meter_fps, prefs.meter_unfocused);
             }
-            hotkeys::start(app.handle().clone());
+            hotkeys::start(Host(app.handle().clone()));
             // The window starts hidden (config) to avoid a flash; show it
             // now unless launched with --minimized (autostart-to-tray).
             // A first launch from --set-mix-volume shouldn't pop the window
@@ -284,10 +331,9 @@ pub fn run() {
                     let _ = window.show();
                 }
             }
-            spawn_level_emitter(app.handle().clone(), levels);
-            persistence::wireplumber::remove_stale();
-            spawn_route_enforcer(app.handle().clone());
-            control::start(app.handle().clone());
+            spawn_level_emitter(Host(app.handle().clone()), levels);
+            spawn_route_enforcer(Host(app.handle().clone()));
+            control::serve_listener(Host(app.handle().clone()), listener);
             if let Err(error) = omarchy::configure("install", true) {
                 eprintln!("wavesink: Omarchy panel setup: {error}");
             }
@@ -318,7 +364,7 @@ pub fn run() {
 const ROUTE_ENFORCE_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Enforces assignments from the backend; the UI poll pauses in the tray.
-fn spawn_route_enforcer(handle: tauri::AppHandle) {
+fn spawn_route_enforcer(handle: Host) {
     std::thread::spawn(move || {
         let interval = ROUTE_ENFORCE_INTERVAL;
         let mut last_error: Option<String> = None;
@@ -330,8 +376,8 @@ fn spawn_route_enforcer(handle: tauri::AppHandle) {
                 interval
             };
             std::thread::sleep(pause);
-            let state = handle.state::<AppState>();
-            match commands::devices::refresh_streams(state.inner()) {
+            let state = handle.state();
+            match commands::devices::refresh_streams(state) {
                 Ok(_) => {
                     last_error = None;
                     failures = 0;
@@ -351,27 +397,31 @@ fn spawn_route_enforcer(handle: tauri::AppHandle) {
 /// Streams meter peak levels to the UI as `levels` events, at the meter rate,
 /// and to control-socket subscribers. Peaks are drained (read-and-reset), so
 /// silence decays to zero; each frame goes to both.
-fn spawn_level_emitter(handle: tauri::AppHandle, levels: Arc<LevelStore>) {
+fn spawn_level_emitter(handle: Host, levels: Arc<LevelStore>) {
     std::thread::spawn(move || {
         let mut prev_all_zero = false;
         let mut meters_on: Option<bool> = None;
+        #[cfg(feature = "tauri-ui")]
         let mut ui_on = true;
         loop {
             // The app's dominant state is sitting in the tray; don't lock the
             // registry, serialize a map, and wake a webview nobody can see.
+            #[cfg(feature = "tauri-ui")]
             let (onscreen, focused) = handle
+                .0
                 .get_webview_window("main")
-                .map(|w| {
-                    let shown =
-                        w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false);
-                    (shown, w.is_focused().unwrap_or(true))
+                .map(|window| {
+                    let shown = window.is_visible().unwrap_or(true)
+                        && !window.is_minimized().unwrap_or(false);
+                    (shown, window.is_focused().unwrap_or(true))
                 })
                 .unwrap_or((true, true));
+            #[cfg(not(feature = "tauri-ui"))]
+            let (onscreen, focused) = (false, false);
             let ui_fps = meter_fps(onscreen, focused);
-            // A stream controller shows meters whether or not the window is up.
-            let remote = handle.state::<control::Hub>().wants_levels();
+            let remote = handle.hub().wants_levels();
             let fps = if remote {
-                ui_fps.max(control::REMOTE_METER_FPS)
+                ui_fps.max(METER_FPS.load(Ordering::Relaxed))
             } else {
                 ui_fps
             };
@@ -380,22 +430,26 @@ fn spawn_level_emitter(handle: tauri::AppHandle, levels: Arc<LevelStore>) {
             // costs nothing then.
             let active = fps > 0;
             if meters_on != Some(active) {
-                let backend = handle.state::<AppState>().backend.clone();
+                let backend = handle.state().backend.clone();
                 match backend.set_meters_active(active) {
                     Ok(()) => meters_on = Some(active),
                     Err(e) => eprintln!("wavesink: set_meters_active: {e}"),
                 }
                 // Settle the UI's meters to zero rather than freezing them.
+                #[cfg(feature = "tauri-ui")]
                 if !active && onscreen {
-                    let _ = handle.emit("levels", HashMap::<String, [f32; 2]>::new());
+                    let _ = handle.0.emit("levels", HashMap::<String, [f32; 2]>::new());
                 }
             }
             // Settle the UI's meters when they stop for it but keep running
             // for a remote surface.
-            if active && ui_fps == 0 && ui_on && onscreen {
-                let _ = handle.emit("levels", HashMap::<String, [f32; 2]>::new());
+            #[cfg(feature = "tauri-ui")]
+            {
+                if active && ui_fps == 0 && ui_on && onscreen {
+                    let _ = handle.0.emit("levels", HashMap::<String, [f32; 2]>::new());
+                }
+                ui_on = ui_fps > 0;
             }
-            ui_on = ui_fps > 0;
             if !active {
                 // Force a fresh frame when metering resumes.
                 prev_all_zero = false;
@@ -418,9 +472,10 @@ fn spawn_level_emitter(handle: tauri::AppHandle, levels: Arc<LevelStore>) {
             }
             prev_all_zero = all_zero;
             if remote {
-                handle.state::<control::Hub>().publish_levels(&payload);
+                handle.hub().publish_levels(&payload);
             }
-            if ui_fps > 0 && handle.emit("levels", &payload).is_err() {
+            #[cfg(feature = "tauri-ui")]
+            if ui_fps > 0 && handle.0.emit("levels", &payload).is_err() {
                 // App is shutting down.
                 break;
             }
@@ -430,6 +485,7 @@ fn spawn_level_emitter(handle: tauri::AppHandle, levels: Arc<LevelStore>) {
 
 /// Build the tray menu, including the live Profiles submenu (check on the
 /// active profile). Rebuilt via `refresh_tray` whenever profiles change.
+#[cfg(feature = "tauri-ui")]
 fn build_tray_menu(app: &tauri::AppHandle) -> Result<Menu<tauri::Wry>, Box<dyn std::error::Error>> {
     use tauri::menu::{IsMenuItem, Submenu};
 
@@ -466,6 +522,7 @@ fn build_tray_menu(app: &tauri::AppHandle) -> Result<Menu<tauri::Wry>, Box<dyn s
 
 /// Rebuild the tray menu (called after anything that changes profiles or
 /// their active state).
+#[cfg(feature = "tauri-ui")]
 pub(crate) fn refresh_tray(app: &tauri::AppHandle) {
     if let Some(tray) = app.tray_by_id("wavesink-tray") {
         match build_tray_menu(app) {
@@ -479,6 +536,7 @@ pub(crate) fn refresh_tray(app: &tauri::AppHandle) {
     }
 }
 
+#[cfg(feature = "tauri-ui")]
 fn build_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let menu = build_tray_menu(app.handle())?;
 

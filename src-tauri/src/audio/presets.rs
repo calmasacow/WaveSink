@@ -4,7 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::audio::types::{EqBand, EqConfig};
+use crate::audio::types::EqBand;
+#[cfg(any(feature = "tauri-ui", test))]
+use crate::audio::types::EqConfig;
 
 /// The shareable preset file format (schema 1). Deliberately has no
 /// `enabled` flag: applying a preset sets bands + preamp and enables.
@@ -25,6 +27,7 @@ pub const PRESET_SCHEMA: u32 = 1;
 
 impl EqPreset {
     /// The channel config this preset applies (enabled, clamped).
+    #[cfg(any(feature = "tauri-ui", test))]
     pub fn to_config(&self) -> EqConfig {
         let mut config = EqConfig {
             enabled: true,

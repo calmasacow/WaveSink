@@ -6,11 +6,10 @@ pub mod x11;
 
 use std::sync::{Arc, Mutex};
 
+use crate::host::Host;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
 
 use crate::persistence::hotkeys::HotkeyConfig;
-use crate::state::AppState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -136,11 +135,10 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Connect the best available backend; never blocks startup. A portal
 /// session that ends (portal restart, relogin) is reconnected.
-pub fn start(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+pub fn start(app: Host) {
+    crate::host::runtime::spawn(async move {
         let config = HotkeyConfig::load();
-        app.state::<Hotkeys>()
-            .update_config(|c| *c = config.clone());
+        app.hotkeys().update_config(|c| *c = config.clone());
         let mut first = true;
         loop {
             match portal::connect().await {
@@ -164,7 +162,7 @@ pub fn start(app: AppHandle) {
 }
 
 /// Without a portal, X11 can still grab keys; Wayland cannot.
-fn fallback(config: &HotkeyConfig, app: &AppHandle, portal_err: &str) -> Backend {
+fn fallback(config: &HotkeyConfig, app: &Host, portal_err: &str) -> Backend {
     let env = |k| std::env::var(k).ok().filter(|v| !v.is_empty());
     let x11 = session_is_x11(
         env("XDG_SESSION_TYPE").as_deref(),
@@ -184,18 +182,18 @@ fn fallback(config: &HotkeyConfig, app: &AppHandle, portal_err: &str) -> Backend
     }
 }
 
-fn set_backend(app: &AppHandle, backend: Backend) {
+fn set_backend(app: &Host, backend: Backend) {
     eprintln!("wavesink: hotkeys via {}", backend.name());
-    *lock(&app.state::<Hotkeys>().backend) = backend;
-    let _ = app.emit("hotkeys-changed", ());
+    *lock(&app.hotkeys().backend) = backend;
+    app.hotkeys_changed();
 }
 
 /// Run `action` off the caller's thread; a press that lands while one is
 /// still running is dropped rather than queued.
-pub fn perform(app: &AppHandle, action: Action) {
+pub fn perform(app: &Host, action: Action) {
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let hotkeys = app.state::<Hotkeys>();
+    crate::host::runtime::spawn_blocking(move || {
+        let hotkeys = app.hotkeys();
         let Ok(_running) = hotkeys.running.try_lock() else {
             return;
         };
@@ -209,12 +207,12 @@ pub fn perform(app: &AppHandle, action: Action) {
     });
 }
 
-fn switch_profile(app: &AppHandle, direction: i32) -> Result<(), String> {
+fn switch_profile(app: &Host, direction: i32) -> Result<(), String> {
     let profiles = crate::persistence::profiles::list().map_err(|e| e.to_string())?;
     if profiles.is_empty() {
         return Ok(());
     }
-    let state = app.state::<AppState>();
+    let state = app.state();
     let active = state.lock_mixer()?.active_profile.clone();
     let name = next_profile(
         &profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
@@ -222,8 +220,8 @@ fn switch_profile(app: &AppHandle, direction: i32) -> Result<(), String> {
         direction,
     )
     .to_string();
-    crate::commands::profiles::load_profile(app.clone(), app.state(), name.clone())?;
-    let _ = app.emit("profile-changed", name);
+    crate::commands::profiles::load_profile_on(state, name.clone())?;
+    app.profile_changed(name);
     Ok(())
 }
 

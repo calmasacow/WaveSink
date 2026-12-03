@@ -1,3 +1,4 @@
+#[cfg(feature = "tauri-ui")]
 use tauri::State;
 
 use crate::persistence::profiles::{self, Profile, ProfileInfo};
@@ -30,12 +31,13 @@ fn set_active(state: &AppState, name: Option<String>) -> Result<(), String> {
     crate::persistence::active::save(name.as_deref()).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn list_profiles() -> Result<Vec<ProfileInfo>, String> {
     profiles::list().map_err(|e| e.to_string())
 }
 
 /// The profile changes are currently autosaving into (restored at launch).
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_active_profile(state: State<'_, AppState>) -> Result<Option<String>, String> {
     let mixer = state.lock_mixer()?;
@@ -44,9 +46,18 @@ pub fn get_active_profile(state: State<'_, AppState>) -> Result<Option<String>, 
 
 /// Bind (or clear, with empty string) an output device that auto-loads
 /// this profile when it appears.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_profile_trigger(
     state: State<'_, AppState>,
+    name: String,
+    device: String,
+) -> Result<(), String> {
+    set_profile_trigger_on(state.inner(), name, device)
+}
+
+pub fn set_profile_trigger_on(
+    state: &AppState,
     name: String,
     device: String,
 ) -> Result<(), String> {
@@ -67,6 +78,7 @@ pub fn set_profile_trigger(
 
 /// Apply a saved profile: tear down what it doesn't have, bring up its whole
 /// graph, then clear the auto-route ledger so routing re-enforces.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn load_profile(
     app: tauri::AppHandle,
@@ -152,8 +164,15 @@ pub fn load_profile_on(state: &AppState, name: String) -> Result<(), String> {
 
 /// Create a profile with a clean slate: the classic four channels at
 /// 100%/unmuted in one mix. Saved but not applied - load it to start fresh.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn create_blank_profile(app: tauri::AppHandle, name: String) -> Result<(), String> {
+    create_blank_profile_on(name)?;
+    crate::refresh_tray(&app);
+    Ok(())
+}
+
+pub fn create_blank_profile_on(name: String) -> Result<(), String> {
     let name = profiles::sanitize_name(&name).map_err(|e| e.to_string())?;
     if profiles::load(&name).is_ok() {
         return Err(format!("profile \"{name}\" already exists"));
@@ -176,25 +195,29 @@ pub fn create_blank_profile(app: tauri::AppHandle, name: String) -> Result<(), S
         buses: Default::default(),
         outputs: Default::default(),
     };
-    profiles::save(&profile).map_err(|e| e.to_string())?;
-    crate::refresh_tray(&app);
-    Ok(())
+    profiles::save(&profile).map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn delete_profile(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     name: String,
 ) -> Result<(), String> {
+    delete_profile_on(state.inner(), name)?;
+    crate::refresh_tray(&app);
+    Ok(())
+}
+
+pub fn delete_profile_on(state: &AppState, name: String) -> Result<(), String> {
     profiles::delete(&name).map_err(|e| e.to_string())?;
     let is_active = {
         let mixer = state.lock_mixer()?;
         mixer.active_profile.as_deref() == Some(name.as_str())
     };
     if is_active {
-        set_active(&state, None)?;
+        set_active(state, None)?;
     }
-    crate::refresh_tray(&app);
     Ok(())
 }

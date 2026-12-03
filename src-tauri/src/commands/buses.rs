@@ -1,3 +1,4 @@
+#[cfg(feature = "tauri-ui")]
 use tauri::State;
 
 use crate::commands::routing::MAX_VOLUME;
@@ -18,8 +19,13 @@ fn edit_mix(
 
 /// Create a new mix. Recorders see it under `label`. It starts empty: tick
 /// the cells of the inputs it should carry.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn add_bus(state: State<'_, AppState>, label: String) -> Result<(), String> {
+    add_bus_on(state.inner(), label)
+}
+
+pub fn add_bus_on(state: &AppState, label: String) -> Result<(), String> {
     let (mix, prefs) = {
         let mut mixer = state.lock_mixer()?;
         let mix = mixer.routing.add_mix(&label).map_err(|e| e.to_string())?;
@@ -41,6 +47,7 @@ pub fn add_bus(state: State<'_, AppState>, label: String) -> Result<(), String> 
 
 /// Rename a mix by recreating its node - the node name itself stays stable,
 /// so OBS configs keep working and capture re-attaches automatically.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn rename_bus(state: State<'_, AppState>, name: String, label: String) -> Result<(), String> {
     rename_bus_on(&state, name, label)
@@ -71,21 +78,36 @@ pub fn rename_bus_on(state: &AppState, name: String, label: String) -> Result<()
     Ok(())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_bus_icon(state: State<'_, AppState>, name: String, icon: String) -> Result<(), String> {
-    edit_mix(&state, &name, |mix| mix.icon = Some(icon))
+    set_bus_icon_on(state.inner(), name, icon)
 }
 
+pub fn set_bus_icon_on(state: &AppState, name: String, icon: String) -> Result<(), String> {
+    edit_mix(state, &name, |mix| mix.icon = Some(icon))
+}
+
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_bus_icon_color(
     state: State<'_, AppState>,
     name: String,
     icon_color: String,
 ) -> Result<(), String> {
-    edit_mix(&state, &name, |mix| mix.icon_color = Some(icon_color))
+    set_bus_icon_color_on(state.inner(), name, icon_color)
+}
+
+pub fn set_bus_icon_color_on(
+    state: &AppState,
+    name: String,
+    icon_color: String,
+) -> Result<(), String> {
+    edit_mix(state, &name, |mix| mix.icon_color = Some(icon_color))
 }
 
 /// Delete a mix.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn remove_bus(state: State<'_, AppState>, name: String) -> Result<(), String> {
     remove_bus_on(&state, name)
@@ -111,6 +133,7 @@ pub fn remove_bus_on(state: &AppState, name: String) -> Result<(), String> {
 
 /// Set a mix's level (0-100%): what recorders and its outputs hear. Also the
 /// target of `wavesink --set-mix-volume` from the Omarchy audio panel.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_bus_volume(state: State<'_, AppState>, name: String, volume: u8) -> Result<(), String> {
     set_bus_volume_on(&state, &name, volume)
@@ -129,6 +152,7 @@ pub fn set_bus_volume_on(state: &AppState, name: &str, volume: u8) -> Result<(),
 }
 
 /// Mute or unmute a mix for recorders and its outputs. Persisted.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_bus_mute(state: State<'_, AppState>, name: String, muted: bool) -> Result<(), String> {
     set_bus_mute_on(&state, &name, muted)

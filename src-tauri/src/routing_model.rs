@@ -773,6 +773,7 @@ impl RoutingModel {
     }
 
     /// The software channels as the strip list the UI and app routing use.
+    #[cfg(feature = "tauri-ui")]
     pub fn channel_list(&self) -> Vec<crate::audio::types::VirtualSink> {
         self.channels()
             .map(|c| crate::audio::types::VirtualSink {

@@ -46,6 +46,7 @@ impl ChannelEq {
     }
 
     /// A channel's EQ, defaulting to disabled/flat when never configured.
+    #[cfg(any(feature = "tauri-ui", test))]
     pub fn get(&self, sink_name: &str) -> EqConfig {
         self.configs.get(sink_name).cloned().unwrap_or_default()
     }

@@ -27,6 +27,7 @@ pub const MAX_LINE: u64 = 64 * 1024;
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Call {
+    Desktop(super::desktop::DesktopCall),
     Hello {},
     GetState {},
     GetDevices {},
@@ -418,6 +419,7 @@ fn cell(state: &AppState, input: &str, mix: &str) -> Result<RouteCell, String> {
 pub fn dispatch(state: &AppState, call: Call) -> Result<(Value, Effect), String> {
     let done = |effect| Ok((Value::Null, effect));
     match call {
+        Call::Desktop(_) => Err("Desktop calls require the running application".into()),
         Call::Hello {} => Ok((
             serde_json::json!({
                 "app": "wavesink",

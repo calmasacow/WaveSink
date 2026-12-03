@@ -1,3 +1,4 @@
+#[cfg(feature = "tauri-ui")]
 use tauri::State;
 
 use crate::{audio::elgato, state::AppState};
@@ -13,17 +14,26 @@ fn card(state: &AppState, source_name: &str) -> Result<Option<u32>, String> {
         .ok_or_else(|| "Hardware source disconnected; refresh devices".into())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_elgato_controls(
     state: State<'_, AppState>,
     source_name: String,
 ) -> Result<Option<elgato::Controls>, String> {
-    let Some(card) = card(&state, &source_name)? else {
+    read_controls(state.inner(), &source_name)
+}
+
+pub(crate) fn read_controls(
+    state: &AppState,
+    source_name: &str,
+) -> Result<Option<elgato::Controls>, String> {
+    let Some(card) = card(state, source_name)? else {
         return Ok(None);
     };
     elgato::read(card)
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_elgato_control(
     state: State<'_, AppState>,
@@ -32,6 +42,22 @@ pub fn set_elgato_control(
     setting: elgato::Setting,
     phantom_confirmed: bool,
 ) -> Result<elgato::Controls, String> {
-    let card = card(&state, &source_name)?.ok_or("Not a USB audio source")?;
-    elgato::write(card, &token, setting, phantom_confirmed)
+    write_control(
+        state.inner(),
+        &source_name,
+        &token,
+        setting,
+        phantom_confirmed,
+    )
+}
+
+pub(crate) fn write_control(
+    state: &AppState,
+    source_name: &str,
+    token: &str,
+    setting: elgato::Setting,
+    phantom_confirmed: bool,
+) -> Result<elgato::Controls, String> {
+    let card = card(state, source_name)?.ok_or("Not a USB audio source")?;
+    elgato::write(card, token, setting, phantom_confirmed)
 }

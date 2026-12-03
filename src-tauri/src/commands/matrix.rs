@@ -1,4 +1,5 @@
 use crate::commands::routing::MAX_VOLUME;
+#[cfg(feature = "tauri-ui")]
 use tauri::State;
 
 use crate::routing_model::{FxChain, InputDef, InputKind, OutputBinding, RouteCell, RoutingModel};
@@ -19,6 +20,7 @@ impl HasId for crate::routing_model::MixDef {
 }
 
 /// The routing model: inputs, mixes and every cell. The one source of truth.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_routing_model(state: State<'_, AppState>) -> Result<RoutingModel, String> {
     Ok(state.lock_mixer()?.routing.clone())
@@ -42,8 +44,13 @@ fn reorder<T: HasId>(items: &mut [T], order: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn reorder_matrix_inputs(state: State<'_, AppState>, order: Vec<String>) -> Result<(), String> {
+    reorder_matrix_inputs_on(state.inner(), order)
+}
+
+pub fn reorder_matrix_inputs_on(state: &AppState, order: Vec<String>) -> Result<(), String> {
     let mut mixer = state.lock_mixer()?;
     reorder(&mut mixer.routing.inputs, &order)?;
     mixer.routing.renumber();
@@ -52,8 +59,13 @@ pub fn reorder_matrix_inputs(state: State<'_, AppState>, order: Vec<String>) -> 
     Ok(())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn reorder_matrix_mixes(state: State<'_, AppState>, order: Vec<String>) -> Result<(), String> {
+    reorder_matrix_mixes_on(state.inner(), order)
+}
+
+pub fn reorder_matrix_mixes_on(state: &AppState, order: Vec<String>) -> Result<(), String> {
     let mut mixer = state.lock_mixer()?;
     reorder(&mut mixer.routing.mixes, &order)?;
     mixer.routing.renumber();
@@ -64,9 +76,20 @@ pub fn reorder_matrix_mixes(state: State<'_, AppState>, order: Vec<String>) -> R
 
 /// Add a hardware source to the matrix. It remains present while disconnected
 /// so its saved sends can be restored when PipeWire reports it again.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn add_hardware_input(
     state: State<'_, AppState>,
+    source_name: String,
+    label: String,
+    icon: Option<String>,
+    icon_color: Option<String>,
+) -> Result<(), String> {
+    add_hardware_input_on(state.inner(), source_name, label, icon, icon_color)
+}
+
+pub fn add_hardware_input_on(
+    state: &AppState,
     source_name: String,
     label: String,
     icon: Option<String>,
@@ -131,6 +154,7 @@ pub fn add_hardware_input(
 
 /// Change one independent input×mix send. This is the central matrix command:
 /// it never changes the input fader and never touches another mix's cell.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_route_cell(
     state: State<'_, AppState>,
@@ -186,6 +210,7 @@ pub fn set_route_cell_on(
 
 /// Solo an input (every other input muted) or, when it already is, un-solo it
 /// and put the earlier mutes back. Bound to right-clicking an input's icon.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn toggle_solo(state: State<'_, AppState>, input_id: String) -> Result<(), String> {
     toggle_solo_on(&state, &input_id)
@@ -220,6 +245,7 @@ pub fn toggle_solo_on(state: &AppState, input_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_input_level(
     state: State<'_, AppState>,
@@ -264,9 +290,28 @@ pub fn set_input_level_on(
 
 /// Update presentation and source binding for a matrix hardware input. Routes,
 /// processing, and level state stay attached to the stable input id.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn update_hardware_input(
     state: State<'_, AppState>,
+    input_id: String,
+    label: String,
+    icon: Option<String>,
+    icon_color: Option<String>,
+    source_name: String,
+) -> Result<(), String> {
+    update_hardware_input_on(
+        state.inner(),
+        input_id,
+        label,
+        icon,
+        icon_color,
+        source_name,
+    )
+}
+
+pub fn update_hardware_input_on(
+    state: &AppState,
     input_id: String,
     label: String,
     icon: Option<String>,
@@ -318,8 +363,13 @@ pub fn update_hardware_input(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn remove_hardware_input(state: State<'_, AppState>, input_id: String) -> Result<(), String> {
+    remove_hardware_input_on(state.inner(), input_id)
+}
+
+pub fn remove_hardware_input_on(state: &AppState, input_id: String) -> Result<(), String> {
     let mut mixer = state.lock_mixer()?;
     mixer
         .routing
@@ -342,9 +392,18 @@ pub fn remove_hardware_input(state: State<'_, AppState>, input_id: String) -> Re
         .map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_mix_outputs(
     state: State<'_, AppState>,
+    mix_id: String,
+    outputs: Vec<OutputBinding>,
+) -> Result<(), String> {
+    set_mix_outputs_on(state.inner(), mix_id, outputs)
+}
+
+pub fn set_mix_outputs_on(
+    state: &AppState,
     mix_id: String,
     mut outputs: Vec<OutputBinding>,
 ) -> Result<(), String> {
@@ -378,12 +437,17 @@ pub fn set_mix_outputs(
     Ok(())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_input_fx(
     state: State<'_, AppState>,
     input_id: String,
     fx: FxChain,
 ) -> Result<(), String> {
+    set_input_fx_on(state.inner(), input_id, fx)
+}
+
+pub fn set_input_fx_on(state: &AppState, input_id: String, fx: FxChain) -> Result<(), String> {
     // Clamped before it is stored, so the file never holds what the DSP
     // would refuse.
     let fx = fx.clamped();

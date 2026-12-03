@@ -1,3 +1,4 @@
+#[cfg(feature = "tauri-ui")]
 use tauri::State;
 
 use crate::state::AppState;
@@ -23,6 +24,7 @@ fn siblings_of<'a>(
 
 /// Move an app stream onto a channel; empty `sink_name` unassigns it.
 /// Persisted so the assignment reapplies when the app restarts.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn route_app_to_channel(
     state: State<'_, AppState>,
@@ -88,6 +90,7 @@ pub fn route_app(state: &AppState, stream_index: u32, sink_name: &str) -> Result
 }
 
 /// Set a channel's volume (0-100%).
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_channel_volume(
     state: State<'_, AppState>,
@@ -112,6 +115,7 @@ pub fn set_channel_volume_on(state: &AppState, sink_name: &str, volume: u8) -> R
 }
 
 /// Mute or unmute a channel.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn toggle_channel_mute(
     state: State<'_, AppState>,
@@ -153,9 +157,19 @@ fn set_channel_level(
 
 /// Set or clear a persistent display name for an app, keyed by its stream
 /// identity. An empty `alias` reverts to the discovered name.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn rename_app(
     state: State<'_, AppState>,
+    match_prop: String,
+    match_value: String,
+    alias: String,
+) -> Result<(), String> {
+    rename_app_on(state.inner(), match_prop, match_value, alias)
+}
+
+pub fn rename_app_on(
+    state: &AppState,
     match_prop: String,
     match_value: String,
     alias: String,
@@ -169,12 +183,17 @@ pub fn rename_app(
 }
 
 /// Set the volume of a single app stream (0-100%).
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_app_volume(
     state: State<'_, AppState>,
     stream_index: u32,
     volume: u8,
 ) -> Result<(), String> {
+    set_app_volume_on(state.inner(), stream_index, volume)
+}
+
+pub fn set_app_volume_on(state: &AppState, stream_index: u32, volume: u8) -> Result<(), String> {
     state
         .backend
         .set_app_volume(stream_index, volume.min(MAX_VOLUME))

@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod elgato;
+#[cfg(any(feature = "tauri-ui", test))]
 pub mod eq_import;
 pub mod hdmi;
 pub mod icons;

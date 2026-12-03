@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use serde::Serialize;
+#[cfg(feature = "tauri-ui")]
 use tauri::State;
 
 use crate::persistence::assignments::identity_key;
@@ -60,8 +61,13 @@ fn history_facts(entry: &SeenEntry) -> HistoryFacts {
 
 /// Full app history (live and gone, including ignored entries - the
 /// frontend decides what to show where).
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_seen_apps(state: State<'_, AppState>) -> Result<Vec<SeenApp>, String> {
+    get_seen_apps_on(state.inner())
+}
+
+pub fn get_seen_apps_on(state: &AppState) -> Result<Vec<SeenApp>, String> {
     let rows: Vec<(SeenEntry, Option<String>, Option<String>)> = {
         let mixer = state.lock_mixer()?;
         mixer
@@ -155,9 +161,19 @@ fn history_icon(entry: &SeenEntry, resolved: Option<String>) -> Option<String> {
 }
 
 /// Hide (or un-hide) an app from the list and from auto-routing.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_app_ignored(
     state: State<'_, AppState>,
+    match_prop: String,
+    match_value: String,
+    ignored: bool,
+) -> Result<(), String> {
+    set_app_ignored_on(state.inner(), match_prop, match_value, ignored)
+}
+
+pub fn set_app_ignored_on(
+    state: &AppState,
     match_prop: String,
     match_value: String,
     ignored: bool,
@@ -173,9 +189,18 @@ pub fn set_app_ignored(
 }
 
 /// Erase an app from history entirely: sighting, assignment and alias.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn forget_app(
     state: State<'_, AppState>,
+    match_prop: String,
+    match_value: String,
+) -> Result<(), String> {
+    forget_app_on(state.inner(), match_prop, match_value)
+}
+
+pub fn forget_app_on(
+    state: &AppState,
     match_prop: String,
     match_value: String,
 ) -> Result<(), String> {
@@ -199,9 +224,19 @@ pub fn forget_app(
 
 /// Edit an app's routing assignment while it isn't running (pre-routing);
 /// it lands on the channel next time it plays. Empty `sink_name` clears it.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_app_assignment(
     state: State<'_, AppState>,
+    match_prop: String,
+    match_value: String,
+    sink_name: String,
+) -> Result<(), String> {
+    set_app_assignment_on(state.inner(), match_prop, match_value, sink_name)
+}
+
+pub fn set_app_assignment_on(
+    state: &AppState,
     match_prop: String,
     match_value: String,
     sink_name: String,

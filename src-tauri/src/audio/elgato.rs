@@ -79,7 +79,7 @@ pub struct Controls {
     pub monitor_mix: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(
     tag = "control",
     content = "value",

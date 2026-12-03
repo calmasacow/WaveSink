@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
+use crate::host::Host;
 use ashpd::desktop::global_shortcuts::{
     BindShortcutsOptions, ConfigureShortcutsOptions, GlobalShortcuts, ListShortcutsOptions,
     NewShortcut,
 };
 use ashpd::desktop::Session;
 use futures_util::StreamExt;
-use tauri::{AppHandle, Emitter, Manager};
 
 use super::{Action, ShortcutInfo};
 
@@ -76,7 +76,7 @@ pub async fn bind(handle: &Handle) -> Result<(), String> {
 }
 
 /// Act on activations until the session closes or the signals stop.
-pub async fn run(handle: Arc<Handle>, app: &AppHandle) {
+pub async fn run(handle: Arc<Handle>, app: &Host) {
     let mut activated = match handle.proxy.receive_activated().await {
         Ok(stream) => stream,
         Err(e) => {
@@ -101,12 +101,12 @@ pub async fn run(handle: Arc<Handle>, app: &AppHandle) {
     // Keys edited in the desktop's settings show up in ours without a restart.
     let changes = handle.clone();
     let notify = app.clone();
-    let watcher = tauri::async_runtime::spawn(async move {
+    let watcher = crate::host::runtime::spawn(async move {
         let Ok(mut changed) = changes.proxy.receive_shortcuts_changed().await else {
             return;
         };
         while changed.next().await.is_some() {
-            let _ = notify.emit("hotkeys-changed", ());
+            notify.hotkeys_changed();
         }
     });
     loop {
@@ -117,7 +117,7 @@ pub async fn run(handle: Arc<Handle>, app: &AppHandle) {
                     continue;
                 }
                 if let Some(action) = Action::from_id(event.shortcut_id()) {
-                    if app.state::<super::Hotkeys>().press(action) {
+                    if app.hotkeys().press(action) {
                         super::perform(app, action);
                     }
                 }
@@ -125,7 +125,7 @@ pub async fn run(handle: Arc<Handle>, app: &AppHandle) {
             event = deactivated.next() => {
                 let Some(event) = event else { break };
                 if let Some(action) = Action::from_id(event.shortcut_id()) {
-                    app.state::<super::Hotkeys>().release(action);
+                    app.hotkeys().release(action);
                 }
             }
             _ = closed.next() => break,

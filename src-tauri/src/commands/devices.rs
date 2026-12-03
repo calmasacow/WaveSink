@@ -1,9 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
+#[cfg(feature = "tauri-ui")]
 use tauri::State;
 
 use crate::audio::identity::{self, Identity};
-use crate::audio::types::{AppStream, OutputDevice, VirtualSink};
+use crate::audio::types::AppStream;
+#[cfg(feature = "tauri-ui")]
+use crate::audio::types::{OutputDevice, VirtualSink};
 use crate::audio::{icons, steam};
 use crate::mixer::state::MixerState;
 use crate::persistence::assignments::identity_key;
@@ -13,12 +16,14 @@ use crate::state::AppState;
 const SEEN_FLUSH_SECS: u64 = 15 * 60;
 
 /// The software channels (strips apps play into), from the routing model.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_virtual_devices(state: State<'_, AppState>) -> Result<Vec<VirtualSink>, String> {
     Ok(state.lock_mixer()?.routing.channel_list())
 }
 
 /// All running app audio streams.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_app_streams(state: State<'_, AppState>) -> Result<Vec<AppStream>, String> {
     refresh_streams(state.inner())
@@ -267,6 +272,7 @@ fn adopt_legacy(mixer: &mut MixerState, streams: &[AppStream]) -> (bool, bool) {
 }
 
 /// Physical output devices (everything that isn't one of our virtual sinks).
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_output_devices(state: State<'_, AppState>) -> Result<Vec<OutputDevice>, String> {
     state
@@ -277,11 +283,25 @@ pub fn get_output_devices(state: State<'_, AppState>) -> Result<Vec<OutputDevice
 
 /// Build the audio graph from the routing model: channels, hardware inputs,
 /// mixes and their outputs. Idempotent: existing nodes are adopted.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn init_virtual_devices(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    initialize_graph(state.inner())?;
+    crate::refresh_tray(&app);
+    Ok(())
+}
+
+pub(crate) fn initialize_graph(state: &AppState) -> Result<(), String> {
+    let _startup = state
+        .profile_switch
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.lock_mixer()?.initialized {
+        return Ok(());
+    }
     let (model, eq, prefs) = {
         let mut mixer = state.lock_mixer()?;
         // Channels reach speakers only through mixes; make sure one plays.
@@ -291,7 +311,7 @@ pub fn init_virtual_devices(
         }
         (mixer.routing.clone(), mixer.eq.clone(), mixer.prefs.clone())
     };
-    crate::commands::graph::bring_up(&state, &model, &eq, &prefs)?;
+    crate::commands::graph::bring_up(state, &model, &eq, &prefs)?;
     state.lock_mixer()?.initialized = true;
 
     // First run: capture the current layout as the "Default" profile, a
@@ -308,8 +328,6 @@ pub fn init_virtual_devices(
             Err(e) => eprintln!("wavesink: creating Default profile failed: {e}"),
         }
     }
-    // Profiles/active state may have changed since the tray was built.
-    crate::refresh_tray(&app);
     Ok(())
 }
 
@@ -457,6 +475,7 @@ mod tests {
 }
 
 /// Hardware capture devices (mics, capture cards) for adding a hardware input.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_input_devices(state: State<'_, AppState>) -> Result<Vec<OutputDevice>, String> {
     state

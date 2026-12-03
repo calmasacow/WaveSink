@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::host::Host;
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tauri::{AppHandle, Manager};
 
 use super::{lock, Action, ShortcutInfo};
 use crate::persistence::hotkeys::HotkeyConfig;
@@ -24,7 +24,7 @@ struct Grab {
     trigger: String,
 }
 
-pub fn connect(config: &HotkeyConfig, app: AppHandle) -> Result<Handle, String> {
+pub fn connect(config: &HotkeyConfig, app: Host) -> Result<Handle, String> {
     let manager = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
     let keys = Arc::new(Mutex::new(HashMap::new()));
     let handle = Handle {
@@ -51,7 +51,7 @@ pub fn connect(config: &HotkeyConfig, app: AppHandle) -> Result<Handle, String> 
             let Some(action) = lock(&keys).get(&event.id()).map(|g| g.action) else {
                 continue;
             };
-            let hotkeys = app.state::<super::Hotkeys>();
+            let hotkeys = app.hotkeys();
             match event.state() {
                 HotKeyState::Pressed => {
                     if hotkeys.press(action) {

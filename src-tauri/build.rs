@@ -45,5 +45,6 @@ fn embed_eq_presets() {
 
 fn main() {
     embed_eq_presets();
-    tauri_build::build()
+    #[cfg(feature = "tauri-ui")]
+    tauri_build::build();
 }

@@ -4,6 +4,7 @@ use thiserror::Error;
 /// serialisation across IPC (`Result<T, String>`).
 #[derive(Debug, Error)]
 pub enum SinkError {
+    #[cfg(any(feature = "tauri-ui", test))]
     #[error("could not parse: {0}")]
     Parse(String),
 

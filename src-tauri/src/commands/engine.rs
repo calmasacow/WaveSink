@@ -6,8 +6,10 @@
 use std::path::Path;
 use std::process::Command;
 
+use crate::host::{runtime, Host};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+#[cfg(feature = "tauri-ui")]
+use tauri::{AppHandle, State};
 
 use crate::persistence::autostart::UNIT_NAME;
 use crate::state::AppState;
@@ -85,7 +87,7 @@ pub fn detect_command() -> String {
     detect_with(on_path, unit_loaded)
 }
 
-fn resolve(custom: Option<&str>) -> EngineReset {
+pub fn resolve(custom: Option<&str>) -> EngineReset {
     let detected = detect_command();
     match custom.map(str::trim).filter(|c| !c.is_empty()) {
         Some(command) => EngineReset {
@@ -107,6 +109,7 @@ pub fn managed_by_unit() -> bool {
     systemctl_show(UNIT_NAME, "MainPID").as_deref() == Some(&std::process::id().to_string())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_engine_reset(state: State<'_, AppState>) -> Result<EngineReset, String> {
     let custom = state.lock_mixer()?.prefs.pipewire_reset_command.clone();
@@ -114,9 +117,17 @@ pub fn get_engine_reset(state: State<'_, AppState>) -> Result<EngineReset, Strin
 }
 
 /// Save (or, with an empty/absent command, clear) the reset override.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_engine_reset_command(
     state: State<'_, AppState>,
+    command: Option<String>,
+) -> Result<EngineReset, String> {
+    set_engine_reset_command_on(state.inner(), command)
+}
+
+pub fn set_engine_reset_command_on(
+    state: &AppState,
     command: Option<String>,
 ) -> Result<EngineReset, String> {
     let command = command
@@ -133,21 +144,24 @@ pub fn set_engine_reset_command(
 
 /// Restart PipeWire with the resolved command, then relaunch WaveSink: via
 /// its systemd unit when it runs under one, otherwise in-process.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn reset_audio_engine(app: AppHandle) -> Result<(), String> {
+    reset_audio_engine_on(&Host(app)).await
+}
+
+pub async fn reset_audio_engine_on(app: &Host) -> Result<(), String> {
     let custom = app
-        .state::<AppState>()
+        .state()
         .lock_mixer()?
         .prefs
         .pipewire_reset_command
         .clone();
     let command = resolve(custom.as_deref()).command;
-    let out = tauri::async_runtime::spawn_blocking(move || {
-        Command::new("sh").args(["-c", &command]).output()
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("Audio engine reset: {e}"))?;
+    let out = runtime::spawn_blocking(move || Command::new("sh").args(["-c", &command]).output())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Audio engine reset: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
@@ -156,12 +170,12 @@ pub async fn reset_audio_engine(app: AppHandle) -> Result<(), String> {
             stderr.trim()
         ));
     }
-    relaunch(&app)
+    relaunch(app)
 }
 
 /// Restart WaveSink into whatever binary is now on disk. Under the autostart
 /// unit systemd must do it, or it would see us exit and restart us twice.
-pub fn relaunch(app: &AppHandle) -> Result<(), String> {
+pub fn relaunch(app: &Host) -> Result<(), String> {
     if managed_by_unit() {
         // --no-block: queue the job and return; systemd then stops us.
         let status = Command::new("systemctl")

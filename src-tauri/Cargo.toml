@@ -1,5 +1,6 @@
 [package]
 name = "wavesink"
+default-run = "wavesink"
 version = "1.4.0"
 description = "Linux-native audio routing and mixing for PipeWire"
 edition = "2021"
@@ -10,19 +11,31 @@ license = "GPL-3.0-only"
 name = "wavesink_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "wavesink"
+path = "src/main.rs"
+required-features = ["tauri-ui"]
+
+[[bin]]
+name = "wavesink-engine"
+path = "src/engine_main.rs"
+required-features = ["native-service"]
+
 [features]
 default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
+custom-protocol = ["tauri-ui", "tauri/custom-protocol"]
+tauri-ui = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:tauri-plugin-single-instance"]
+native-service = ["dep:ksni", "dep:png"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", optional = true }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png", "protocol-asset"] }
+tauri = { version = "2", optional = true, features = ["tray-icon", "image-png", "protocol-asset"] }
 # Native open/save pickers for EQ preset import/export; the file I/O itself
 # stays in our own commands (no fs plugin / scope surface needed).
-tauri-plugin-dialog = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -36,4 +49,8 @@ pipewire = { git = "https://gitlab.freedesktop.org/pipewire/pipewire-rs", rev = 
 ashpd = { version = "0.13", default-features = false, features = ["tokio", "global_shortcuts"] }
 global-hotkey = "0.9"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { version = "1", default-features = false, features = ["macros", "time"] }
+tokio = { version = "1", default-features = false, features = ["macros", "time", "rt-multi-thread", "signal", "sync"] }
+
+rustix = { version = "1", features = ["fs"] }
+ksni = { version = "0.3", optional = true }
+png = { version = "0.18", optional = true }

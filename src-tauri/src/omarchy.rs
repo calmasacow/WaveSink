@@ -68,12 +68,12 @@ pub fn configure(action: &str, automatic: bool) -> Result<serde_json::Value, Str
     serde_json::from_slice(&result.stdout).map_err(|e| format!("Panel setup response: {e}"))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn get_omarchy_panel() -> Result<serde_json::Value, String> {
     configure("status", false)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn set_omarchy_panel(enabled: bool) -> Result<serde_json::Value, String> {
     configure(if enabled { "install" } else { "remove" }, false)
 }

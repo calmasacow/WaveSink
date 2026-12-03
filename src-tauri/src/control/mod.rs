@@ -7,6 +7,7 @@
 //! thread pushes the state to subscribers whenever it changes, whoever
 //! changed it; the level emitter pushes meter frames through [`Hub`].
 
+mod desktop;
 pub mod protocol;
 
 use std::collections::HashMap;
@@ -17,9 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter, Manager};
-
-use crate::state::AppState;
+use crate::host::Host;
 use protocol::{Effect, Levels, MeterKey, Snapshot};
 
 /// Overrides the socket path, for tests and unusual sessions.
@@ -34,8 +33,6 @@ const IDLE_POLL: Duration = Duration::from_secs(1);
 const PROFILE_POLL: Duration = Duration::from_secs(1);
 /// A client that stops reading is dropped rather than stalling the others.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-/// Meter rate for remote surfaces while the window itself shows none.
-pub const REMOTE_METER_FPS: u8 = 15;
 
 pub fn socket_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(SOCKET_ENV) {
@@ -114,7 +111,7 @@ impl Hub {
         lock(&self.clients).iter().any(|c| c.levels)
     }
 
-    fn mark_dirty(&self) {
+    pub(crate) fn mark_dirty(&self) {
         *lock(&self.dirty) = true;
         self.wake.notify_all();
     }
@@ -140,20 +137,56 @@ impl Hub {
     }
 }
 
-/// Bind the socket and start serving. Failure only costs remote control, so
-/// it is logged rather than fatal.
-pub fn start(app: AppHandle) {
-    let Some(path) = socket_path() else {
-        eprintln!("wavesink: no runtime directory for the control socket");
-        return;
+pub(crate) fn claim(path: &std::path::Path) -> std::io::Result<(std::fs::File, UnixListener)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        prepare_parent(parent)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .mode(0o600)
+        .open(path.with_extension("lock"))?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    let listener = bind(path)?;
+    Ok((lock, listener))
+}
+
+/// Forward an explicit launch or CLI gain edit to whichever engine owns the socket.
+pub(crate) fn forward_launch(
+    path: &std::path::Path,
+    volume: Option<(String, u8)>,
+    show: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{json, Value};
+    let (method, params) = if let Some((mix, volume)) = volume {
+        ("set_mix_volume", json!({"mix":mix,"volume":volume}))
+    } else if show {
+        ("show_window", json!({}))
+    } else {
+        return Ok(());
     };
-    let listener = match bind(&path) {
-        Ok(listener) => listener,
-        Err(e) => {
-            eprintln!("wavesink: control socket {}: {e}", path.display());
-            return;
-        }
-    };
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    serde_json::to_writer(
+        &mut stream,
+        &json!({"id":1,"method":method,"params":params}),
+    )?;
+    stream.write_all(b"\n")?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line)?;
+    let reply: Value = serde_json::from_str(&line)?;
+    if let Some(error) = reply["error"].as_str() {
+        return Err(error.to_owned().into());
+    }
+    Ok(())
+}
+
+pub(crate) fn serve_listener(app: Host, listener: UnixListener) {
     let broadcaster = app.clone();
     std::thread::spawn(move || broadcast_state(broadcaster));
     std::thread::spawn(move || {
@@ -169,24 +202,60 @@ pub fn start(app: AppHandle) {
     });
 }
 
-fn bind(path: &std::path::Path) -> std::io::Result<UnixListener> {
-    use std::os::unix::fs::PermissionsExt;
-    if let Some(dir) = path.parent() {
-        crate::persistence::ensure_private_dir(dir)?;
+pub(crate) fn prepare_parent(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let meta = std::fs::metadata(dir)?;
+    let uid = std::fs::metadata("/proc/self")?.uid();
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "WaveSink socket parent must be private and owned by the current user",
+        ));
     }
-    // Single-instance: a socket file left here belongs to a WaveSink that
-    // is gone.
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+    Ok(())
+}
+
+pub(crate) fn bind(path: &std::path::Path) -> std::io::Result<UnixListener> {
+    use std::{
+        io::ErrorKind,
+        os::unix::fs::{FileTypeExt, PermissionsExt},
+    };
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        prepare_parent(dir)?;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => match UnixStream::connect(path) {
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    ErrorKind::AddrInUse,
+                    "WaveSink is already running",
+                ))
+            }
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+                std::fs::remove_file(path)?
+            }
+            Err(error) => return Err(error),
+        },
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                ErrorKind::AlreadyExists,
+                "control socket path is occupied",
+            ))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
 }
 
-fn serve(app: AppHandle, stream: UnixStream) {
-    let hub = app.state::<Hub>();
+fn serve(app: Host, stream: UnixStream) {
+    let hub = app.hub();
     let Ok(read_half) = stream.try_clone() else {
         return;
     };
@@ -211,8 +280,21 @@ fn serve(app: AppHandle, stream: UnixStream) {
         }
         let request = protocol::parse(&line);
         let result = request.call.and_then(|call| {
-            let (value, effect) = protocol::dispatch(app.state::<AppState>().inner(), call)?;
-            apply(&app, &hub, id, &writer, effect);
+            let tray_changed = matches!(
+                &call,
+                protocol::Call::Desktop(
+                    desktop::DesktopCall::CreateProfile { .. }
+                        | desktop::DesktopCall::DeleteProfile { .. }
+                )
+            );
+            let (value, effect) = match call {
+                protocol::Call::Desktop(call) => desktop::dispatch(&app, call)?,
+                call => protocol::dispatch(app.state(), call)?,
+            };
+            if tray_changed {
+                app.refresh_tray();
+            }
+            apply(&app, hub, id, &writer, effect)?;
             Ok(value)
         });
         if send_line(&writer, &protocol::reply(&request.id, result)).is_err() {
@@ -223,29 +305,22 @@ fn serve(app: AppHandle, stream: UnixStream) {
 }
 
 /// Tell the UI and the other subscribers what a call changed.
-fn apply(app: &AppHandle, hub: &Hub, id: u64, writer: &Mutex<UnixStream>, effect: Effect) {
+fn apply(
+    app: &Host,
+    hub: &Hub,
+    id: u64,
+    writer: &Mutex<UnixStream>,
+    effect: Effect,
+) -> Result<(), String> {
     match effect {
         Effect::None => {}
-        Effect::Mixer => {
-            let _ = app.emit("control-changed", ());
-            hub.mark_dirty();
-        }
-        Effect::Profile(name) => {
-            crate::refresh_tray(app);
-            let _ = app.emit("profile-changed", name);
-            hub.mark_dirty();
-        }
-        Effect::ShowWindow => {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-        }
+        Effect::Mixer => app.mixer_changed(),
+        Effect::Profile(name) => app.profile_changed(name),
+        Effect::ShowWindow => app.show_window()?,
         Effect::Subscribe { state, levels } => {
             hub.subscribe(id, state, levels);
             if levels {
-                if let Ok(mixer) = app.state::<AppState>().lock_mixer() {
+                if let Ok(mixer) = app.state().lock_mixer() {
                     *lock(&hub.meter_keys) = protocol::meter_keys(&mixer.routing);
                 }
             }
@@ -253,18 +328,19 @@ fn apply(app: &AppHandle, hub: &Hub, id: u64, writer: &Mutex<UnixStream>, effect
             if state {
                 // The first frame goes out before the reply, so a client
                 // never acts on a subscription it has no state for.
-                if let Ok(snapshot) = Snapshot::current(app.state::<AppState>().inner(), None) {
+                if let Ok(snapshot) = Snapshot::current(app.state(), None) {
                     let _ = send_line(writer, &protocol::event("state", &snapshot));
                 }
             }
         }
     }
+    Ok(())
 }
 
 /// Push the state whenever it changes. Changes from this socket wake it at
 /// once; changes from anywhere else are found by the poll.
-fn broadcast_state(app: AppHandle) {
-    let hub = app.state::<Hub>();
+fn broadcast_state(app: Host) {
+    let hub = app.hub();
     let mut last: Option<Snapshot> = None;
     let mut profiles: Vec<String> = Vec::new();
     let mut profiles_read: Option<Instant> = None;
@@ -283,7 +359,7 @@ fn broadcast_state(app: AppHandle) {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::take(&mut *dirty)
         };
-        let state = app.state::<AppState>();
+        let state = app.state();
         // Meter keys follow Audio FX and new inputs, with or without a
         // state subscriber.
         if wants_levels {
@@ -301,7 +377,7 @@ fn broadcast_state(app: AppHandle) {
             }
             profiles_read = Some(Instant::now());
         }
-        let Ok(snapshot) = Snapshot::current(state.inner(), Some(profiles.clone())) else {
+        let Ok(snapshot) = Snapshot::current(state, Some(profiles.clone())) else {
             continue;
         };
         if last.as_ref() != Some(&snapshot) {

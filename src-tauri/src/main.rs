@@ -4,7 +4,7 @@
 fn main() {
     // WebKitGTK's DMABUF renderer crashes with a Wayland protocol error on some
     // GPU/driver combinations; disable it unless the user set it.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "tauri-ui"))]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }

@@ -2,9 +2,11 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use serde::Serialize;
+#[cfg(feature = "tauri-ui")]
 use tauri::State;
 
 use crate::persistence::autostart;
+#[cfg(feature = "tauri-ui")]
 use crate::persistence::prefs::Prefs;
 use crate::state::AppState;
 
@@ -40,8 +42,13 @@ fn parse_omarchy_colors(raw: &str) -> Option<BTreeMap<String, String>> {
     .then_some(colors)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn get_omarchy_theme() -> Option<OmarchyTheme> {
+    if !crate::commands::engine::on_path("omarchy")
+        && !std::path::Path::new("/usr/share/omarchy/bin/omarchy").is_file()
+    {
+        return None;
+    }
     let state = dirs::home_dir()?.join(".local/state/omarchy/current");
     let name = fs::read_to_string(state.join("theme.name")).ok()?;
     let name = name.trim();
@@ -73,13 +80,13 @@ mod tests {
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn get_autostart() -> bool {
     autostart::is_enabled()
 }
 
 /// Enable/disable the systemd user unit for autostart on login.
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn set_autostart(enabled: bool) -> Result<bool, String> {
     let result = if enabled {
         autostart::enable()
@@ -90,6 +97,7 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
     Ok(autostart::is_enabled())
 }
 
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn get_prefs(state: State<'_, AppState>) -> Result<Prefs, String> {
     Ok(state.lock_mixer()?.prefs.clone())
@@ -97,8 +105,13 @@ pub fn get_prefs(state: State<'_, AppState>) -> Result<Prefs, String> {
 
 /// Toggle "start minimized" (boot to tray when autostarting); rewrites the
 /// systemd unit when autostart is already enabled so the flag stays in sync.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_start_minimized(state: State<'_, AppState>, minimized: bool) -> Result<(), String> {
+    set_start_minimized_on(state.inner(), minimized)
+}
+
+pub fn set_start_minimized_on(state: &AppState, minimized: bool) -> Result<(), String> {
     let prefs = {
         let mut mixer = state.lock_mixer()?;
         mixer.prefs.start_minimized = minimized;
@@ -112,6 +125,7 @@ pub fn set_start_minimized(state: State<'_, AppState>, minimized: bool) -> Resul
 }
 
 /// Save the meter settings and apply the rates to the level emitter now.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_meter_prefs(
     state: State<'_, AppState>,
@@ -119,23 +133,33 @@ pub fn set_meter_prefs(
     fps: u8,
     unfocused: crate::persistence::prefs::MeterUnfocused,
 ) -> Result<(), String> {
+    update_meter_prefs(state.inner(), Some(pro), Some(fps), Some(unfocused))
+}
+
+pub(crate) fn update_meter_prefs(
+    state: &AppState,
+    pro: Option<bool>,
+    fps: Option<u8>,
+    unfocused: Option<crate::persistence::prefs::MeterUnfocused>,
+) -> Result<(), String> {
     use crate::persistence::prefs::METER_FPS_CHOICES;
-    if !METER_FPS_CHOICES.contains(&fps) {
+    if let Some(fps) = fps.filter(|fps| !METER_FPS_CHOICES.contains(fps)) {
         return Err(format!("unsupported meter rate: {fps} fps"));
     }
     let prefs = {
         let mut mixer = state.lock_mixer()?;
-        mixer.prefs.meter_pro = pro;
-        mixer.prefs.meter_fps = fps;
-        mixer.prefs.meter_unfocused = unfocused;
+        mixer.prefs.meter_pro = pro.unwrap_or(mixer.prefs.meter_pro);
+        mixer.prefs.meter_fps = fps.unwrap_or(mixer.prefs.meter_fps);
+        mixer.prefs.meter_unfocused = unfocused.unwrap_or(mixer.prefs.meter_unfocused);
         mixer.prefs.clone()
     };
-    crate::set_meter_rates(fps, unfocused);
+    crate::set_meter_rates(prefs.meter_fps, prefs.meter_unfocused);
     prefs.save().map_err(|e| e.to_string())
 }
 
 /// Mark the first-run tutorial as completed (never shown again, until a
 /// factory reset).
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub fn set_onboarded(state: State<'_, AppState>) -> Result<(), String> {
     let prefs = {
@@ -148,15 +172,20 @@ pub fn set_onboarded(state: State<'_, AppState>) -> Result<(), String> {
 
 /// Factory reset: tear down our audio nodes, wipe every saved file, undo
 /// autostart, and relaunch as if freshly installed.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
-pub fn reset_app(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub fn reset_app(app: tauri::AppHandle) -> Result<(), String> {
+    reset_app_on(&crate::host::Host(app))
+}
+
+pub fn reset_app_on(app: &crate::host::Host) -> Result<(), String> {
     // Restore desktop integration before deleting its rollback record.
     crate::omarchy::configure("remove", false)?;
     // Best-effort teardown - the relaunch recreates everything anyway.
-    for err in state.teardown_virtual_sinks() {
+    for err in app.state().teardown_virtual_sinks() {
         eprintln!("wavesink: reset teardown: {err}");
     }
     let _ = autostart::disable();
     crate::persistence::wipe_all().map_err(|e| e.to_string())?;
-    app.restart()
+    crate::commands::engine::relaunch(app)
 }

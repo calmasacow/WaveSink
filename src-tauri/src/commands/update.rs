@@ -384,10 +384,10 @@ fn status_for(
 }
 
 /// Check GitHub for a newer stable release.
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub async fn check_for_update() -> UpdateStatus {
     // Blocking curl + file I/O belongs off the async runtime.
-    tauri::async_runtime::spawn_blocking(|| match fetch_latest_tag() {
+    crate::host::runtime::spawn_blocking(|| match fetch_latest_tag() {
         Ok(tag) => status_for(Some(tag), None, Some(now())),
         Err(e) => status_for(None, Some(e), None),
     })
@@ -397,7 +397,7 @@ pub async fn check_for_update() -> UpdateStatus {
 
 /// Open a terminal that updates a packaged install. The terminal owns the
 /// privilege prompt; WaveSink never runs as root.
-#[tauri::command]
+#[cfg_attr(feature = "tauri-ui", tauri::command)]
 pub fn launch_update(tag: String) -> Result<(), String> {
     // The tag reaches a shell command line, so it is validated here as well as
     // where it arrived from GitHub.
@@ -437,13 +437,18 @@ pub fn launch_update(tag: String) -> Result<(), String> {
 
 /// Download the new AppImage, verify it against the release checksums, and
 /// swap it in. Only valid when `can_self_update` is true.
+#[cfg(feature = "tauri-ui")]
 #[tauri::command]
 pub async fn perform_update(app: tauri::AppHandle, tag: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || self_update(&tag))
+    perform_update_on(&crate::host::Host(app), tag).await
+}
+
+pub async fn perform_update_on(app: &crate::host::Host, tag: String) -> Result<(), String> {
+    crate::host::runtime::spawn_blocking(move || self_update(&tag))
         .await
         .map_err(|e| e.to_string())??;
     // The new image is in place; start it.
-    crate::commands::engine::relaunch(&app)
+    crate::commands::engine::relaunch(app)
 }
 
 fn self_update(tag: &str) -> Result<(), String> {
