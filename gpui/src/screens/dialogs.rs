@@ -859,7 +859,7 @@ impl WaveSink {
                                 34.,
                                 IconName::AudioLines,
                             ))
-                            .children(field),
+                            .child(div().flex_1().min_w_0().children(field)),
                     )
                     .child(icon_picker(&mark, &tint_name, IconPicker::Mix, cx))
                     .child(label("HARDWARE OUTPUTS", 11., MUTED));
@@ -879,7 +879,12 @@ impl WaveSink {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(label(title.to_owned(), 12., FG).flex_1())
+                            .child(
+                                label(title.to_owned(), 12., FG)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden(),
+                            )
                             .child(toggle_output(device, enabled, cx)),
                     );
                 }
@@ -897,6 +902,8 @@ impl WaveSink {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .child(label(alias.clone(), 12., FG))
                                     .child(label("Audio disconnected", 11., MUTED)),
                             )
@@ -909,6 +916,7 @@ impl WaveSink {
                                         "Connect Audio"
                                     },
                                 )
+                                .flex_shrink_0()
                                 .on_click(cx.listener(
                                     move |app, _, _, cx| {
                                         if app.connecting.is_some() {
@@ -1062,6 +1070,7 @@ fn toggle_output(
 ) -> impl IntoElement + use<> {
     let title = format!("Toggle {device}");
     button(format!("output:{device}"), title)
+        .flex_shrink_0()
         .w(px(35.))
         .h(px(20.))
         .p(px(3.))
