@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           wavesink
-Version:        1.2.1
+Version:        1.5.0
 Release:        1%{?dist}
 Summary:        Per-app audio routing and independent mixes for PipeWire
 
@@ -54,6 +54,7 @@ cp -a usr/. %{buildroot}%{_prefix}/
 %files
 %{_prefix}/lib/udev/rules.d/70-wavesink-elgato.rules
 %{_bindir}/wavesink
+%{_bindir}/wavesink-gpui
 %{_datadir}/applications/wavesink.desktop
 # Hidden entry the desktop portal files the global shortcuts under.
 %{_datadir}/applications/us.echo.WaveSink.desktop

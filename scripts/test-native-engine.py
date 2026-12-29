@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Smoke test: dbus-run-session -- python3 scripts/test-native-engine.py"""
+"""Run under dbus-run-session. For upgrade and rollback, also use xvfb-run
+and set TEST_LEGACY to the extracted 1.4.0 executable and TEST_ENGINE to 1.5.0.
+"""
 import json
 import math
 import os
@@ -12,7 +14,8 @@ import time
 import wave
 from array import array
 
-ENGINE = Path(__file__).resolve().parents[1] / "target/debug/wavesink-engine"
+ENGINE = Path(os.getenv("TEST_ENGINE", Path(__file__).resolve().parents[1] / "target/debug/wavesink-engine"))
+LEGACY = os.getenv("TEST_LEGACY")
 
 
 def wait_until(check, timeout=5):
@@ -83,8 +86,44 @@ def main():
                 launch("pipewire")
                 wait_until(lambda: (root / "pipewire-0").is_socket())
                 launch("wireplumber", "--profile=policy")
+                if LEGACY:
+                    env["DISPLAY"] = os.environ["DISPLAY"]
+                    old = launch(LEGACY, "--minimized")
+                    wait_until(lambda: (config / "wavesink/active_profile").exists(), 15)
+                    time.sleep(0.5)
+                    before = wait_until(lambda: rpc(path, "get_state"), 15)
+                    mix = before["mixes"][0]["id"]
+                    channel = next(i["id"] for i in before["inputs"] if i["kind"] == "software")
+                    rpc(path, "set_mix_volume", mix=mix, volume=62)
+                    rpc(path, "set_route", input=channel, mix=mix, enabled=True, send=79)
+                    subprocess.run([ENGINE, "--set-mix-volume", mix, "63"], env=env, check=True, timeout=5)
+                    assert old.poll() is None and rpc(path, "get_state")["mixes"][0]["volume"] == 63
+                    old.terminate()
+                    old.wait(timeout=6)
+                    env.pop("DISPLAY")
+                    data = config / "wavesink"
+                    (data / "assignments.json").write_text(json.dumps({"assignments": [
+                        {"match_prop": "application.name", "match_value": "Test Player", "sink_name": channel}
+                    ]}))
+                    (data / "prefs.json").write_text(json.dumps({"start_minimized": True}))
+                    (data / "eq.json").write_text(json.dumps({"configs": {channel: {"preamp_db": -3.0}}}))
+                    unit = config / "systemd/user/wavesink.service"
+                    unit.parent.mkdir(parents=True, exist_ok=True)
+                    unit.write_text("[Service]\nExecStart=/usr/bin/wavesink --minimized\n")
+                    saved = {f: f.read_bytes() for f in data.rglob("*") if f.is_file()}
+                    saved[unit] = unit.read_bytes()
+                    assert data / "routing.json" in saved and data / "active_profile" in saved
                 engine = launch(ENGINE, "--headless")
                 state = wait_until(lambda: rpc(path, "desktop", action="snapshot"))
+                if LEGACY:
+                    assert state["mixer"]["mixes"][0]["volume"] == 63
+                    assert state["mixer"]["active_profile"] == before["active_profile"]
+                    assert state["prefs"]["start_minimized"]
+                    assert state["eq"][channel]["preamp_db"] == -3.0
+                    assert next(i for i in state["mixer"]["inputs"] if i["id"] == channel)["routes"][mix]["send"] == 79
+                    for f, contents in saved.items():
+                        assert f.read_bytes() == contents, f.name
+                    print("Upgrade preserved", len(saved), "files and restored the 1.4.0 mix and route.")
                 mix = state["mixer"]["mixes"][0]["id"]
                 channel = next(item["id"] for item in state["mixer"]["inputs"] if item["kind"] == "software")
                 subprocess.run([ENGINE, "--set-mix-volume", mix, "72"], env=env, check=True, timeout=4)
@@ -106,6 +145,15 @@ def main():
                 slow = measure(path, 10)
                 assert 25 <= fast <= 33 and 8 <= slow <= 12, (fast, slow)
                 assert engine.poll() is None
+                if LEGACY:
+                    engine.terminate()
+                    engine.wait(timeout=5)
+                    env["DISPLAY"] = os.environ["DISPLAY"]
+                    launch(LEGACY, "--minimized")
+                    restored = wait_until(lambda: rpc(path, "get_state"), 15)
+                    assert restored["mixes"][0]["volume"] == 72
+                    assert restored["active_profile"] == before["active_profile"]
+                    print("1.4.0 reopened the updated profile.")
                 print(f"Headless engine: socket, forwarded volume, routing, {fast:.1f}/{slow:.1f} FPS.")
             except BaseException:
                 log.seek(0)

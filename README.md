@@ -150,4 +150,5 @@ Bundled Omarchy color palettes are used under the MIT License; see
 - [Material Symbols](https://fonts.google.com/icons) - interface icon font.
 - [Fira Code](https://github.com/tonsky/FiraCode) - bundled application font.
 - [PipeWire](https://pipewire.org/) - Linux audio graph foundation.
-- [Tauri](https://tauri.app/) - desktop application framework.
+- [GPUI](https://www.gpui.rs/) - native desktop interface.
+- [Tauri](https://tauri.app/) - distribution packaging.

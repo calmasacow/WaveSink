@@ -262,7 +262,7 @@ jobs:
           set -eu
           case "${{ matrix.distro }}" in
             arch)
-              pacman -Syu --noconfirm --needed base-devel xorg-server-xvfb mesa vulkan-swrast
+              pacman -Syu --noconfirm --needed base-devel xorg-server-xvfb mesa vulkan-swrast ttf-dejavu
               ;;
             fedora)
               dnf -y install xorg-x11-server-Xvfb mesa-vulkan-drivers mesa-dri-drivers findutils
@@ -275,7 +275,7 @@ jobs:
               ;;
             debian)
               apt-get update
-              DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb file mesa-vulkan-drivers
+              DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb file mesa-vulkan-drivers fonts-dejavu-core
               ;;
             appimage)
               # Headless runner: give it the graphics stack a desktop has, since

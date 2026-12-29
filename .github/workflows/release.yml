@@ -61,6 +61,7 @@ jobs:
             sudo timeout 300 apt-get update &&
               sudo timeout 600 apt-get install -y -o Acquire::Retries=3 \
               libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libxcb1-dev libvulkan-dev \
+              pipewire-bin xvfb mesa-vulkan-drivers \
               libwebkit2gtk-4.1-dev \
               build-essential \
               curl \
@@ -145,6 +146,7 @@ jobs:
           node packaging/omarchy/check-model.cjs
           cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path src-tauri/Cargo.toml
+          cargo test --no-default-features --features native-service --lib
 
       - name: Build bundles
         run: packaging/build-native.sh
@@ -171,6 +173,11 @@ jobs:
           packaging/appimage/repack.sh \
             "$(find target -path '*/release/bundle/appimage/wavesink_*.AppImage' | head -1)"
 
+      - name: Verify packaged engine and window
+        run: |
+          packaging/smoke-test.sh /tmp/wavesink-deb-root/usr/bin/wavesink
+          packaging/smoke-test.sh target/release/bundle/appimage/wavesink_*.AppImage --appimage-extract-and-run
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -190,8 +197,10 @@ jobs:
             gh release create "$tag" --target "$GITHUB_SHA" --title "Dev build" --prerelease \
               --notes "Rolling development build from the latest commit on main. Not a stable release - expect rough edges."
           else
-            gh release create "$tag" --target "$GITHUB_SHA" --title "WaveSink $tag" \
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "WaveSink $tag" \
               --generate-notes --notes-file <(cat <<'NOTES'
+          WaveSink now uses GPUI. Existing mixes, profiles and settings carry over. Quit the previous version from the tray before a manual upgrade. The new window can close while the mixer keeps running. Use Connect Audio in Edit mix for paired Bluetooth headphones.
+
           **Linux x86_64 — install the newest stable release:**
 
           Arch / Omarchy:
@@ -287,7 +296,7 @@ jobs:
           # Same gate the pull-request install tests use: nothing publishes
           # unless the packaged binary launches and stays up.
           pacman -U --noconfirm "$pkg" >/dev/null
-          pacman -S --noconfirm --needed xorg-server-xvfb mesa vulkan-swrast >/dev/null
+          pacman -S --noconfirm --needed xorg-server-xvfb mesa vulkan-swrast ttf-dejavu >/dev/null
           packaging/smoke-test.sh
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$pkg"
           # The download must succeed: with --clobber below, a missing file
@@ -305,3 +314,10 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.pkg.outputs.pkg }}
+
+      - name: Publish stable release after every package and checksum is ready
+        if: needs.build.outputs.prerelease == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: gh release edit "$TAG" --draft=false --latest

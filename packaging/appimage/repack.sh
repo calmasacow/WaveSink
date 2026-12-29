@@ -23,7 +23,11 @@ cd "$app_dir"
 rm -rf squashfs-root
 "./$app" --appimage-extract > /dev/null
 
-install -m755 "$here/../../target/release/wavesink-gpui" squashfs-root/usr/bin/wavesink-gpui
+install -m755 "$app_dir/../../wavesink-gpui" squashfs-root/usr/bin/wavesink-gpui
+# linuxdeploy only scanned the engine. Include GPUI's X11 keyboard libraries.
+for lib in libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+  install -m755 "$(cc -print-file-name="$lib")" "squashfs-root/usr/lib/$lib"
+done
 rm -fv squashfs-root/usr/lib/libpipewire-0.3.so*
 
 # Our AppRun is linuxdeploy's plus the preflight call; linuxdeploy's sources

@@ -2,11 +2,27 @@
   "bundle": {
     "linux": {
       "deb": {
-        "depends": ["pipewire-pulse", "wireplumber", "libusb-1.0-0", "libxkbcommon-x11-0", "libvulkan1", "libgl1", "libegl1"],
+        "depends": [
+          "pipewire-pulse",
+          "wireplumber",
+          "libusb-1.0-0",
+          "libxkbcommon-x11-0",
+          "libvulkan1",
+          "libgl1",
+          "libegl1"
+        ],
         "files": { "/usr/bin/wavesink-gpui": "../target/release/wavesink-gpui" }
       },
       "rpm": {
-        "depends": ["pipewire-pulseaudio", "wireplumber", "libusb-1.0.so.0()(64bit)", "libxkbcommon-x11.so.0()(64bit)", "libvulkan.so.1()(64bit)", "libGL.so.1()(64bit)", "libEGL.so.1()(64bit)"],
+        "depends": [
+          "pipewire-pulseaudio",
+          "wireplumber",
+          "libusb-1.0.so.0()(64bit)",
+          "libxkbcommon-x11.so.0()(64bit)",
+          "libvulkan.so.1()(64bit)",
+          "libGL.so.1()(64bit)",
+          "libEGL.so.1()(64bit)"
+        ],
         "files": { "/usr/bin/wavesink-gpui": "../target/release/wavesink-gpui" }
       }
     }
