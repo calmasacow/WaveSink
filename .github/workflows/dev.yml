@@ -113,6 +113,7 @@ jobs:
           apt_try() {
             sudo timeout 300 apt-get update &&
               sudo timeout 600 apt-get install -y -o Acquire::Retries=3 \
+              libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libxcb1-dev libvulkan-dev \
               libwebkit2gtk-4.1-dev \
               libxdo-dev \
               libssl-dev \
@@ -160,7 +161,7 @@ jobs:
 
   bundles:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -188,6 +189,7 @@ jobs:
           apt_try() {
             sudo timeout 300 apt-get update &&
               sudo timeout 600 apt-get install -y -o Acquire::Retries=3 \
+              libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libxcb1-dev libvulkan-dev \
               libwebkit2gtk-4.1-dev \
               build-essential \
               curl \
@@ -206,7 +208,7 @@ jobs:
           apt_try || { sleep 30; apt_try; } || { sleep 120; apt_try; }
 
       - run: npm ci
-      - run: npm run tauri build
+      - run: packaging/build-native.sh
 
       # Same script the release uses, so the artifact tested below is the one
       # users download, not the raw tauri output.
@@ -260,10 +262,10 @@ jobs:
           set -eu
           case "${{ matrix.distro }}" in
             arch)
-              pacman -Syu --noconfirm --needed base-devel xorg-server-xvfb mesa
+              pacman -Syu --noconfirm --needed base-devel xorg-server-xvfb mesa vulkan-swrast
               ;;
             fedora)
-              dnf -y install xorg-x11-server-Xvfb mesa-dri-drivers findutils
+              dnf -y install xorg-x11-server-Xvfb mesa-vulkan-drivers mesa-dri-drivers findutils
               ;;
             opensuse)
               # A tumbleweed base image has neither find nor xvfb-run.
@@ -273,14 +275,14 @@ jobs:
               ;;
             debian)
               apt-get update
-              DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb file
+              DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb file mesa-vulkan-drivers
               ;;
             appimage)
               # Headless runner: give it the graphics stack a desktop has, since
               # an appimage isn't expected to ship drivers.
               sudo apt-get update
               sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-                xvfb libegl1 libgl1 libgles2
+                xvfb pipewire-bin libxkbcommon-x11-0 mesa-vulkan-drivers libegl1 libgl1 libgles2
               # PipeWire comes from the system, never the bundle: the release
               # strips the bundled libpipewire, and tauri-cli 2.12 stopped
               # shipping it at all. Noble renamed the package for time_t.

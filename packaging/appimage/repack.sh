@@ -23,6 +23,7 @@ cd "$app_dir"
 rm -rf squashfs-root
 "./$app" --appimage-extract > /dev/null
 
+install -m755 "$here/../../target/release/wavesink-gpui" squashfs-root/usr/bin/wavesink-gpui
 rm -fv squashfs-root/usr/lib/libpipewire-0.3.so*
 
 # Our AppRun is linuxdeploy's plus the preflight call; linuxdeploy's sources

@@ -115,10 +115,12 @@ settings and reopen the mix.
 
 ## Build
 
+See [GPUI build instructions](gpui/README.md) for the native desktop and engine.
+To build distribution packages with the existing packaging tools:
+
 ```bash
-npm install
-npm run tauri dev      # run
-npm run tauri build    # package
+npm ci
+packaging/build-native.sh
 ```
 
 Config lives in `~/.config/wavesink` as plain JSON. Existing `~/.config/sink`

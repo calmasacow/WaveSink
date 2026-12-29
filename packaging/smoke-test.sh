@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
-# Launches installed WaveSink headlessly and proves it stays alive: any exit
-# before the timeout is a real failure (missing library, init failure, panic).
-set -uo pipefail
-
-log=$(mktemp)
-timeout 25 xvfb-run -a "${@:-/usr/bin/wavesink}" >"$log" 2>&1
-code=$?
-cat "$log"
-
-if grep -qiE 'panicked at|error while loading shared libraries|cannot open shared object|symbol lookup error' "$log"; then
-  echo "::error::wavesink failed to start cleanly - see the log above"
+set -euo pipefail
+unset WAVESINK_CONTROL_SOCKET WAVESINK_UI_EXEC WAYLAND_DISPLAY
+export XDG_RUNTIME_DIR
+XDG_RUNTIME_DIR=$(mktemp -d)
+export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR"
+mkdir -p "$XDG_CONFIG_HOME"
+trap 'kill "$pw" 2>/dev/null || true; rm -rf "$XDG_RUNTIME_DIR"' EXIT
+pipewire &
+pw=$!
+xvfb-run -a bash -eu -c '
+  "$@" &
+  engine=$!
+  trap "kill $engine 2>/dev/null || true" EXIT
+  for i in {1..60}; do
+    kill -0 "$engine"
+    if [[ -S "$XDG_RUNTIME_DIR/wavesink/control.window.sock" ]]; then
+      sleep 5
+      kill -0 "$engine"
+      grep -Fq "$XDG_RUNTIME_DIR/wavesink/control.window.sock" /proc/net/unix
+      exit 0
+    fi
+    sleep 0.5
+  done
+  echo "GPUI window did not start" >&2
   exit 1
-fi
-if [ "$code" -ne 124 ]; then
-  echo "::error::wavesink exited early (code $code) instead of staying alive for 25s"
-  exit 1
-fi
-echo "wavesink launched and stayed alive under xvfb"
+' bash "${@:-/usr/bin/wavesink}"

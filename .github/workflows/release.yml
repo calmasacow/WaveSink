@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: write
       # Provenance: proves an artifact came from this repo's workflow.
@@ -60,6 +60,7 @@ jobs:
           apt_try() {
             sudo timeout 300 apt-get update &&
               sudo timeout 600 apt-get install -y -o Acquire::Retries=3 \
+              libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libxcb1-dev libvulkan-dev \
               libwebkit2gtk-4.1-dev \
               build-essential \
               curl \
@@ -146,7 +147,7 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build bundles
-        run: npm run tauri build
+        run: packaging/build-native.sh
 
       - name: Verify package identity
         run: |
@@ -160,6 +161,7 @@ jobs:
           rm -rf /tmp/wavesink-deb-root
           dpkg-deb -x "$deb" /tmp/wavesink-deb-root
           test -x /tmp/wavesink-deb-root/usr/bin/wavesink
+          test -x /tmp/wavesink-deb-root/usr/bin/wavesink-gpui
           test ! -e /tmp/wavesink-deb-root/usr/bin/sink
           test ! -e /tmp/wavesink-deb-root/usr/share/applications/sink.desktop
           test -e /tmp/wavesink-deb-root/usr/share/applications/wavesink.desktop
@@ -252,7 +254,7 @@ jobs:
     name: Arch package
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: write
       id-token: write
@@ -285,7 +287,7 @@ jobs:
           # Same gate the pull-request install tests use: nothing publishes
           # unless the packaged binary launches and stays up.
           pacman -U --noconfirm "$pkg" >/dev/null
-          pacman -S --noconfirm --needed xorg-server-xvfb mesa >/dev/null
+          pacman -S --noconfirm --needed xorg-server-xvfb mesa vulkan-swrast >/dev/null
           packaging/smoke-test.sh
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$pkg"
           # The download must succeed: with --clobber below, a missing file

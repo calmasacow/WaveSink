@@ -11,6 +11,7 @@ cargo build --locked --no-default-features --features native-service --bin waves
 cargo +1.100.0 build --locked --manifest-path gpui/Cargo.toml
 ```
 
+
 Run from your desktop session:
 
 ```sh
@@ -22,7 +23,6 @@ without the tray. You can then open `gpui/target/debug/wavesink-gpui` separately
 Both processes use the existing WaveSink control socket. Set
 `WAVESINK_CONTROL_SOCKET` for an isolated instance.
 
-The native build does not require Node.js, Tauri, or WebKitGTK. The original
-release packaging still builds the legacy app with the default Cargo features.
+The native runtime does not require Node.js, Tauri, or WebKitGTK. Release builds use the Tauri CLI for packaging only.
 Run `dbus-run-session -- python3 scripts/test-native-engine.py` after building
 the engine to verify headless startup, routing, CLI forwarding, and meter rates.
