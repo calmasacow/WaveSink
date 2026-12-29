@@ -24,6 +24,7 @@ BuildRequires:  gzip
 # Runtime services and the dlopen'd tray lib (aborts without
 # libayatana-appindicator, a hard dep); linked libs are added automatically.
 Requires:       wireplumber
+Requires:       pipewire
 Requires:       pipewire-pulseaudio
 Requires:       hicolor-icon-theme
 Requires:       libayatana-appindicator3.so.1()(64bit)
