@@ -144,7 +144,7 @@ impl ksni::Tray for Tray {
         "WaveSink".into()
     }
 
-    fn activate(&mut self, _: i32, _: i32) {
+    fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
         if let Err(error) = show_window() {
             eprintln!("wavesink: {error}");
         }
@@ -177,7 +177,7 @@ impl ksni::Tray for Tray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
+        use ksni::menu::{CheckmarkItem, StandardItem, Submenu};
         let active = self
             .app
             .state()
@@ -188,11 +188,13 @@ impl ksni::Tray for Tray {
         vec![
             StandardItem {
                 label: "Show Window".into(),
-                activate: Box::new(|tray: &mut Self| ksni::Tray::activate(tray, 0, 0)),
+                activate: Box::new(|tray: &mut Self, token| {
+                    ksni::Tray::activate(tray, 0, 0, token)
+                }),
                 ..Default::default()
             }
             .into(),
-            SubMenu {
+            Submenu {
                 label: "Profiles".into(),
                 submenu: profiles
                     .into_iter()
@@ -201,7 +203,7 @@ impl ksni::Tray for Tray {
                         CheckmarkItem {
                             label: name.clone(),
                             checked: active.as_ref() == Some(&name),
-                            activate: Box::new(move |tray: &mut Self| {
+                            activate: Box::new(move |tray: &mut Self, _| {
                                 let app = tray.app.clone();
                                 let name = name.clone();
                                 runtime::spawn_blocking(move || {
@@ -225,7 +227,7 @@ impl ksni::Tray for Tray {
             ksni::MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),
-                activate: Box::new(|tray: &mut Self| tray.app.0.shutdown.notify_one()),
+                activate: Box::new(|tray: &mut Self, _| tray.app.0.shutdown.notify_one()),
                 ..Default::default()
             }
             .into(),
