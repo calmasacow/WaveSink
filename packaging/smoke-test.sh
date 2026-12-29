@@ -8,7 +8,7 @@ mkdir -p "$XDG_CONFIG_HOME"
 trap 'kill "$pw" 2>/dev/null || true; rm -rf "$XDG_RUNTIME_DIR"' EXIT
 pipewire &
 pw=$!
-xvfb-run -a bash -eu -c '
+xvfb-run -a -s "-screen 0 1280x800x24" bash -eu -c '
   "$@" &
   engine=$!
   trap "kill $engine 2>/dev/null || true" EXIT
