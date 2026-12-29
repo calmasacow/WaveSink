@@ -75,6 +75,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
             match (Tray {
                 app: tray_app.clone(),
             })
+            .assume_sni_available(true)
             .spawn()
             .await
             {
