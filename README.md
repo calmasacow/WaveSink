@@ -102,6 +102,17 @@ For manual downloads, see [Releases](https://github.com/calmasacow/WaveSink/rele
 Requires PipeWire with `pipewire-pulse` and WirePlumber 0.5+ (the default
 on most current distros).
 
+### Bluetooth headphones
+
+Open **Edit mix** and choose **Connect Audio** beside a disconnected headset.
+Once it appears as an output, select it and save the mix. WaveSink remembers
+the output and restores routing when it returns. If Bluetooth is busy, Connect
+Audio may briefly disconnect and reconnect that headset.
+
+Discovery uses BlueZ and `busctl` to list paired A2DP devices. If only an
+`LE-` entry is paired without stereo audio, pair the stereo entry in Bluetooth
+settings and reopen the mix.
+
 ## Build
 
 ```bash

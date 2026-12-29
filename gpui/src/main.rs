@@ -1,6 +1,8 @@
 mod appearance;
 use gpui::prelude::*;
 mod audio;
+#[path = "../../shared/bluetooth.rs"]
+mod bluetooth;
 #[path = "../../shared/equalizer.rs"]
 mod equalizer;
 mod flow;
@@ -63,6 +65,9 @@ pub struct WaveSink {
     dialog: Option<screens::Dialog>,
     field: Option<screens::NameField>,
     input_editor: Option<(screens::Dialog, screens::NameField)>,
+    paired: std::collections::BTreeMap<String, String>,
+    connecting: Option<String>,
+    bluetooth_error: Option<String>,
     elgato_pending: bool,
     elgato_phantom: Option<bool>,
     logo: Arc<Image>,
@@ -292,6 +297,9 @@ impl WaveSink {
             dialog: None,
             field: None,
             input_editor: None,
+            paired: Default::default(),
+            connecting: None,
+            bluetooth_error: None,
             elgato_pending: false,
             elgato_phantom: None,
             started: std::time::Instant::now(),

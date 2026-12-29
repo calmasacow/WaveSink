@@ -162,6 +162,20 @@ impl WaveSink {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(model, Dialog::Mix { .. }) {
+            self.bluetooth_error = None;
+            let scan = cx
+                .background_executor()
+                .spawn(async { crate::bluetooth::paired() });
+            cx.spawn(async move |weak, cx| {
+                let paired = scan.await.unwrap_or_default();
+                let _ = weak.update(cx, |app, cx| {
+                    app.paired = paired;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let input = matches!(model, Dialog::Input { .. });
         let field = cx.new(|cx| {
             let field = TextInput::new(window, cx).label("Name").placeholder("Name");
@@ -851,6 +865,61 @@ impl WaveSink {
                             .child(label(title.to_owned(), 12., FG).flex_1())
                             .child(toggle_output(device, enabled, cx)),
                     );
+                }
+                for (key, alias) in &self.paired {
+                    if self.desktop.outputs.iter().any(|d| d.name.starts_with(key)) {
+                        continue;
+                    }
+                    let key = key.clone();
+                    let pending = self.connecting.as_ref() == Some(&key);
+                    content = content.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(label(alias.clone(), 12., FG))
+                                    .child(label("Audio disconnected", 11., MUTED)),
+                            )
+                            .child(
+                                text_button(
+                                    format!("connect:{key}"),
+                                    if pending {
+                                        "Connecting…"
+                                    } else {
+                                        "Connect Audio"
+                                    },
+                                )
+                                .on_click(cx.listener(
+                                    move |app, _, _, cx| {
+                                        if app.connecting.is_some() {
+                                            return;
+                                        }
+                                        app.connecting = Some(key.clone());
+                                        app.bluetooth_error = None;
+                                        let key = key.clone();
+                                        let task = cx
+                                            .background_executor()
+                                            .spawn(async move { crate::bluetooth::connect(&key) });
+                                        cx.spawn(async move |weak, cx| {
+                                            let result = task.await;
+                                            let _ = weak.update(cx, |app, cx| {
+                                                app.connecting = None;
+                                                app.bluetooth_error = result.err();
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    );
+                }
+                if let Some(error) = &self.bluetooth_error {
+                    content = content.child(label(error.clone(), 12., DANGER));
                 }
                 content = content.child(remove_button(id, false, true, "Remove", cx));
             }
