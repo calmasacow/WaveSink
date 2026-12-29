@@ -564,8 +564,11 @@ impl WaveSink {
             })
             .child(icon(symbol, 23., color))
             .child(label(screen.name(), 9.5, color))
-            .on_click(cx.listener(move |app, _, _, cx| {
+            .on_click(cx.listener(move |app, _, window, cx| {
                 app.screen = screen;
+                if screen == Screen::Flow && !app.focus.contains_focused(window, cx) {
+                    app.focus.focus(window, cx);
+                }
                 app.selected = None;
                 app.profile_menu = false;
                 if screen == Screen::Settings {
@@ -590,7 +593,7 @@ impl Render for WaveSink {
             .dialog
             .clone()
             .map(|model| self.dialog(model, window, cx));
-        ely_gpui_component::primitives::FocusScope::new(&self.focus)
+        let scope = ely_gpui_component::primitives::FocusScope::new(&self.focus)
             .root()
             .size_full()
             .child(
@@ -604,14 +607,6 @@ impl Render for WaveSink {
                     .text_color(ui::color(ui::FG))
                     .font_family("Fira Code")
                     .text_size(px(15.))
-                    .on_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            app.dismiss_dialog(window, cx);
-                            app.selected = None;
-                            app.profile_menu = false;
-                            cx.notify();
-                        }
-                    }))
                     .child(self.header(window, cx))
                     .when_some(
                         self.error.as_ref().or(self.engine_error.as_ref()),
@@ -661,7 +656,18 @@ impl Render for WaveSink {
                     )
                     .children(profiles)
                     .children(dialog),
-            )
+            );
+        div()
+            .size_full()
+            .on_key_down(cx.listener(|app, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    app.dismiss_dialog(window, cx);
+                    app.selected = None;
+                    app.profile_menu = false;
+                    cx.notify();
+                }
+            }))
+            .child(scope)
     }
 }
 

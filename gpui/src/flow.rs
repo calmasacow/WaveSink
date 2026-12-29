@@ -16,6 +16,8 @@ const TITLES: [&str; 4] = [
     "Hardware outputs",
 ];
 const WIRE_COLORS: [u32; 3] = [0x02ccfc, 0xffd800, 0xfb1cfb];
+const PULSE_GLOW_DIAMETER: f32 = 26.;
+const WIRE_TAIL: f32 = 28.;
 
 #[derive(Clone)]
 struct Node {
@@ -310,68 +312,90 @@ impl WaveSink {
                     })
                     .collect();
                 rows = rows.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, _| {
-                            for &(start, end, silent, traced) in &curves {
-                                let hex = WIRE_COLORS[stage];
-                                let origin = bounds.origin;
-                                let width = bounds.size.width;
-                                let opacity = if traced {
-                                    1.
-                                } else if highlighted {
-                                    0.1
-                                } else {
-                                    0.62
-                                };
-                                let mut line = |thickness: f32, alpha: f32| {
-                                    let mut path = PathBuilder::stroke(px(thickness));
-                                    if silent {
-                                        path = path.dash_array(&[px(3.), px(3.)]);
+                    div()
+                        .w(px(gap))
+                        .h(px(height))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, (), window, _| {
+                                    for &(start, end, silent, traced) in &curves {
+                                        let hex = WIRE_COLORS[stage];
+                                        let origin = bounds.origin;
+                                        let width = bounds.size.width;
+                                        let tail =
+                                            px(if traced && !silent { WIRE_TAIL } else { 0. });
+                                        let opacity = if traced {
+                                            1.
+                                        } else if highlighted {
+                                            0.1
+                                        } else {
+                                            0.62
+                                        };
+                                        let mut line = |thickness: f32, alpha: f32| {
+                                            let mut path = PathBuilder::stroke(px(thickness));
+                                            if silent {
+                                                path = path.dash_array(&[px(3.), px(3.)]);
+                                            }
+                                            path.move_to(origin + point(-tail, px(start)));
+                                            if tail > px(0.) {
+                                                path.line_to(origin + point(px(0.), px(start)));
+                                            }
+                                            path.cubic_bezier_to(
+                                                origin + point(width, px(end)),
+                                                origin + point(width * 0.48, px(start)),
+                                                origin + point(width * 0.52, px(end)),
+                                            );
+                                            if tail > px(0.) {
+                                                path.line_to(origin + point(width + tail, px(end)));
+                                            }
+                                            if let Ok(path) = path.build() {
+                                                window.paint_path(path, tint(hex, alpha));
+                                            }
+                                        };
+                                        if traced {
+                                            line(14., 0.10);
+                                            line(9., 0.22);
+                                            line(6., 0.35);
+                                        }
+                                        line(if traced { 3.4 } else { 1.7 }, opacity);
+                                        if traced && !silent && !reduced {
+                                            let progress = (elapsed / 2.).fract();
+                                            // Continue along the horizontal Bézier tangents at each end.
+                                            let tangent = width * (3. * 0.48);
+                                            let extension = tail / tangent;
+                                            let t = progress * (1. + 2. * extension) - extension;
+                                            let curve_t = t.clamp(0., 1.);
+                                            let center = origin
+                                                + point(
+                                                    width * bezier_x(curve_t)
+                                                        + tangent * (t - curve_t),
+                                                    px(bezier_y(curve_t, start, end)),
+                                                );
+                                            for (diameter, alpha) in [
+                                                (PULSE_GLOW_DIAMETER, 0.10),
+                                                (20., 0.22),
+                                                (16., 0.35),
+                                                (12., 1.),
+                                            ] {
+                                                let radius = diameter / 2.;
+                                                window.paint_quad(rounded_quad(
+                                                    Bounds::new(
+                                                        center - point(px(radius), px(radius)),
+                                                        size(px(diameter), px(diameter)),
+                                                    ),
+                                                    radius,
+                                                    tint(hex, alpha),
+                                                ));
+                                            }
+                                        }
                                     }
-                                    path.move_to(origin + point(px(0.), px(start)));
-                                    path.cubic_bezier_to(
-                                        origin + point(width, px(end)),
-                                        origin + point(width * 0.48, px(start)),
-                                        origin + point(width * 0.52, px(end)),
-                                    );
-                                    if let Ok(path) = path.build() {
-                                        window.paint_path(path, tint(hex, alpha));
-                                    }
-                                };
-                                if traced {
-                                    line(14., 0.10);
-                                    line(9., 0.22);
-                                    line(6., 0.35);
-                                }
-                                line(if traced { 3.4 } else { 1.7 }, opacity);
-                                if traced && !silent && !reduced {
-                                    let progress = (elapsed / 1.5).fract();
-                                    let center = origin
-                                        + point(
-                                            width * bezier_x(progress),
-                                            px(bezier_y(progress, start, end)),
-                                        );
-                                    for (diameter, alpha) in
-                                        [(26., 0.10), (20., 0.22), (16., 0.35), (12., 1.)]
-                                    {
-                                        let radius = diameter / 2.;
-                                        window.paint_quad(rounded_quad(
-                                            Bounds::new(
-                                                center - point(px(radius), px(radius)),
-                                                size(px(diameter), px(diameter)),
-                                            ),
-                                            radius,
-                                            tint(hex, alpha),
-                                        ));
-                                    }
-                                }
-                            }
-                        },
-                    )
-                    .w(px(gap))
-                    .h(px(height))
-                    .flex_shrink_0(),
+                                },
+                            )
+                            .size_full(),
+                        ),
                 );
             }
         }
@@ -398,6 +422,11 @@ impl WaveSink {
             .child(
                 div()
                     .id("flow-scroll")
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        if app.selected.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
                     .flex_1()
                     .min_h_0()
                     .overflow_scroll()
@@ -460,6 +489,7 @@ fn flow_node(
                 .child(label(node.detail, 12., MUTED).truncate()),
         )
         .on_click(cx.listener(move |app, _, _, cx| {
+            cx.stop_propagation();
             app.selected = if chosen { None } else { Some(key.clone()) };
             cx.notify();
         }))
