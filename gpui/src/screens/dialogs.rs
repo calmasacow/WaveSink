@@ -528,7 +528,10 @@ impl WaveSink {
             }
             Dialog::Update => {
                 if let Some(update) = self.replies.get("check_update") {
-                    if let Some(latest) = update["latest"]
+                    if update["checking"] == true {
+                        content =
+                            content.child(label("Checking GitHub for updates…", 13., SECONDARY));
+                    } else if let Some(latest) = update["latest"]
                         .as_str()
                         .filter(|_| update["available"] == true)
                     {
@@ -557,22 +560,22 @@ impl WaveSink {
                                     ),
                                 );
                         }
-                        if update["can_launch_update"] == true || update["can_self_update"] == true
-                        {
-                            let action = if update["can_self_update"] == true {
-                                "install_update"
-                            } else {
-                                "launch_update"
-                            };
-                            content = content.child(
-                                dialog_button("install-update", "Install update", true).on_click(
-                                    cx.listener(move |app, _, _, cx| {
-                                        app.edit(action, json!({"tag":tag}));
-                                        app.dialog = None;
-                                        cx.notify();
-                                    }),
-                                ),
-                            );
+                        match update_action(update) {
+                            Ok(action) => {
+                                content = content.child(
+                                    dialog_button("install-update", "Install update", true)
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.edit(action, json!({"tag":tag}));
+                                            app.dialog = None;
+                                            cx.notify();
+                                        })),
+                                );
+                            }
+                            Err(hint) => {
+                                content = content.child(label(hint, 13., SECONDARY))
+                                    .child(dialog_button("release-page", "Open release downloads", true)
+                                        .on_click(|_, _, cx| cx.open_url("https://github.com/calmasacow/WaveSink/releases/latest")));
+                            }
                         }
                     } else {
                         content = content.child(label(
@@ -585,10 +588,24 @@ impl WaveSink {
                         ));
                     }
                 }
-                content = content.child(
-                    dialog_button("check-update", "Check for updates", false)
-                        .on_click(cx.listener(|app, _, _, _| app.edit("check_update", json!({})))),
-                );
+                if self
+                    .replies
+                    .get("check_update")
+                    .is_none_or(|s| s["checking"] != true)
+                {
+                    content = content.child(
+                        dialog_button("check-update", "Check again", false).on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.edit("check_update", json!({}));
+                                if app.error.is_none() {
+                                    app.replies
+                                        .insert("check_update".into(), json!({"checking": true}));
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    );
+                }
             }
 
             Dialog::ResetEngine => {
@@ -1196,3 +1213,36 @@ fn remove_button(
 }
 
 pub type NameField = Entity<TextInput>;
+
+fn update_action(status: &Value) -> Result<&'static str, &'static str> {
+    if status["can_self_update"] == true {
+        Ok("install_update")
+    } else if status["can_launch_update"] == true {
+        Ok("launch_update")
+    } else if status["install"] == "nix" {
+        Err("Update WaveSink through your Nix configuration.")
+    } else if status["command"].is_string() {
+        Err("No terminal found. Run the command above in a terminal.")
+    } else {
+        Err(
+            "This local build can’t update itself. Install the release for your distribution, then launch the installed copy.",
+        )
+    }
+}
+
+#[test]
+fn update_dialog_handles_local_and_packaged_installs() {
+    assert!(
+        update_action(&json!({"install":"unknown","command":null}))
+            .unwrap_err()
+            .contains("local build")
+    );
+    assert_eq!(
+        update_action(&json!({"can_launch_update":true})),
+        Ok("launch_update")
+    );
+    assert_eq!(
+        update_action(&json!({"can_self_update":true})),
+        Ok("install_update")
+    );
+}

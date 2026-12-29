@@ -193,6 +193,12 @@ impl Client {
 
     pub fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let stream = self.connect()?;
+        if method == "desktop" && params["action"] == "check_update" {
+            // GitHub requests have a 20-second timeout in the engine.
+            stream
+                .set_read_timeout(Some(Duration::from_secs(25)))
+                .map_err(|e| e.to_string())?;
+        }
         let mut reader = BufReader::new(stream);
         send(reader.get_mut(), method, params)?;
         let reply = receive(&mut reader)?;
