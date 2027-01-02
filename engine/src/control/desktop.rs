@@ -1,20 +1,34 @@
 use crate::host::{runtime, Host};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 
 use super::protocol::{Effect, Snapshot};
 use crate::audio::types::EqConfig;
 use crate::commands::{
-    apps, buses, channels, devices, elgato, engine, eq, hotkeys, matrix, profiles, routing,
+    apps, buses, channels, devices, elgato, engine, eq, graph, hotkeys, matrix, profiles, routing,
     settings,
 };
 use crate::persistence::prefs::MeterUnfocused;
 use crate::routing_model::{FxChain, OutputBinding};
+use crate::state::lock;
+
+/// Differs in every engine process, so a client can tell it restarted.
+static INSTANCE: LazyLock<u64> = LazyLock::new(|| {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |at| at.as_millis() as u64)
+});
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum DesktopCall {
     Snapshot,
+    /// Ask systemd again; routine snapshots use the last answer.
+    RefreshSystem,
+    RetryMix {
+        id: String,
+    },
     GetHotkeys,
     GetEqPresets,
     GetElgato {
@@ -39,7 +53,11 @@ pub enum DesktopCall {
     SetEngineReset {
         command: Option<String>,
     },
-    ResetEngine,
+    ResetEngine {
+        /// The command the user saw when they confirmed.
+        #[serde(default)]
+        command: Option<String>,
+    },
     ResetApp,
     CheckUpdate,
     InstallUpdate {
@@ -178,7 +196,13 @@ pub(super) fn dispatch(app: &Host, call: DesktopCall) -> Result<(Value, Effect),
         DesktopCall::SetEngineReset { command } => {
             engine::set_engine_reset_command_on(state, command)?;
         }
-        DesktopCall::ResetEngine => runtime::block_on(engine::reset_audio_engine_on(app))?,
+        DesktopCall::ResetEngine { command } => {
+            runtime::block_on(engine::reset_audio_engine_on(app, command))?
+        }
+        DesktopCall::RefreshSystem => {
+            engine::system_facts(state, true);
+        }
+        DesktopCall::RetryMix { id } => graph::retry_mix(state, &id)?,
         DesktopCall::ResetApp => settings::reset_app_on(app)?,
         DesktopCall::InstallUpdate { tag } => {
             runtime::block_on(crate::commands::update::perform_update_on(app, tag))?
@@ -194,7 +218,7 @@ pub(super) fn dispatch(app: &Host, call: DesktopCall) -> Result<(Value, Effect),
                 devices::initialize_graph(state)?;
                 app.refresh_tray();
             }
-            let apps = devices::refresh_streams(state)?;
+            let apps = devices::shown_streams(state)?;
             let history = apps::get_seen_apps_on(state)?;
             let inputs = state
                 .backend
@@ -214,20 +238,42 @@ pub(super) fn dispatch(app: &Host, call: DesktopCall) -> Result<(Value, Effect),
                         .collect(),
                 ),
             )?;
-            let (routing, configs, prefs) = {
+            let (routing, configs, prefs, failed) = {
                 let data = state.lock_mixer()?;
                 (
                     data.routing.clone(),
                     data.eq.configs.clone(),
                     data.prefs.clone(),
+                    data.failed_routes.clone(),
                 )
             };
-            let reset_command = engine::resolve(prefs.pipewire_reset_command.as_deref());
+            let route_failures: Vec<_> = apps
+                .iter()
+                .filter_map(|app| {
+                    let failed = failed.get(&app.serial)?;
+                    let retrying = failed.attempts < crate::mixer::state::MAX_ROUTE_ATTEMPTS;
+                    Some(json!({
+                        "index": app.index, "target": failed.target,
+                        "error": failed.error, "retrying": retrying,
+                    }))
+                })
+                .collect();
+            let system = engine::system_facts(state, false);
+            let reset_command = engine::resolve(
+                system.reset_command,
+                prefs.pipewire_reset_command.as_deref(),
+            );
+            let auto_switched = lock(&state.auto_switched)
+                .clone()
+                .map(|(profile, device)| json!({"profile": profile, "device": device}));
             return Ok((
                 json!({
                     "mixer": mixer, "profiles": profile_details, "routing": routing, "apps": apps, "history": history,
                     "inputs": inputs, "outputs": outputs, "eq": configs, "prefs": prefs, "engine_reset": reset_command,
-                    "autostart": settings::get_autostart(), "omarchy": settings::get_omarchy_theme(), "version": env!("CARGO_PKG_VERSION"),
+                    "autostart":  system.autostart == Some(true), "autostart_known": system.autostart.is_some(),
+                    "instance": *INSTANCE, "route_failures": route_failures, "mix_issues": *lock(&state.mix_issues),
+                    "job": *lock(&state.job), "auto_switched": auto_switched,
+                    "omarchy": settings::get_omarchy_theme(), "version": env!("CARGO_PKG_VERSION"),
                 }),
                 Effect::None,
             ));
@@ -314,7 +360,10 @@ pub(super) fn dispatch(app: &Host, call: DesktopCall) -> Result<(Value, Effect),
         } => apps::set_app_ignored_on(state, prop, value, ignored)?,
         DesktopCall::ForgetApp { prop, value } => apps::forget_app_on(state, prop, value)?,
         DesktopCall::SetAutostart { enabled } => {
-            settings::set_autostart(enabled)?;
+            // Ask again even after a failure, which may have got half way.
+            let result = settings::set_autostart(enabled);
+            engine::system_facts(state, true);
+            result?;
         }
         DesktopCall::SetStartMinimized { minimized } => {
             settings::set_start_minimized_on(state, minimized)?

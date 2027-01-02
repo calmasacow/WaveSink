@@ -97,6 +97,7 @@ pub fn remove_channel_on(state: &AppState, sink_name: String) -> Result<(), Stri
             return Err("at least one channel is required".into());
         }
     }
+    crate::commands::matrix::end_solo_of(state, &sink_name)?;
 
     // Hand the channel's streams back to the default sink before the rug
     // is pulled out from under them.

@@ -966,6 +966,23 @@ struct MemberLink<'a> {
     included: bool,
 }
 
+/// What a mix hears of a hardware input: its send on top of its own level.
+fn hardware_send_gain(send: u8, level: u8, muted: bool) -> u8 {
+    if muted {
+        0
+    } else {
+        (u16::from(send) * u16::from(level) / 100) as u8
+    }
+}
+
+/// Whether a gain change needs no more than a new multiplier in a running
+/// insert. Anything that adds or drops an insert or a link (unity, silence on
+/// a hardware input, a route not fully linked yet) needs the full reconcile.
+fn retune_only(included: bool, old: u8, new: u8, hardware: bool, linked: bool) -> bool {
+    let insert = |gain: u8| gain != 100 && !(hardware && gain == 0);
+    included && linked && insert(old) && insert(new)
+}
+
 /// Route one member into one bus: a direct link at unity, or a gain insert when
 /// off 100%. Every planned leg is registered in `eq_targets` for policing.
 fn reconcile_bus_member(
@@ -1039,6 +1056,8 @@ fn reconcile_bus_member(
     let Some(handle) = s.send_gains.get(&key) else {
         return;
     };
+    // A hardware input's own level changes the gain of inserts already here.
+    handle.set_gain_percent(gain);
     let (capture_id, playback_id) = (handle.capture_node_id(), handle.playback_node_id());
     // Ids unassigned until the server registers the streams; a later
     // port/node event re-drives this.
@@ -1322,8 +1341,8 @@ fn ensure_all_links(state: &Rc<RefCell<State>>) {
                 .is_some_and(|members| members.contains(&member));
             let key = (bus_name.clone(), member.clone());
             let route_gain = s.hardware_route_gains.get(&key).copied().unwrap_or(100);
-            let effective = if included && !muted {
-                (u16::from(route_gain) * u16::from(level) / 100) as u8
+            let effective = if included {
+                hardware_send_gain(route_gain, level, muted)
             } else {
                 0
             };
@@ -1700,7 +1719,7 @@ fn handle_cmd(state: &Rc<RefCell<State>>, registry: &RegistryRc, cmd: Cmd) {
             reply,
         } => {
             let percent = percent.min(crate::commands::routing::MAX_VOLUME);
-            {
+            let retuned = {
                 let mut s = state.borrow_mut();
                 // A deletion can race this queue: re-check both names
                 // against the loop's own live state before storing.
@@ -1716,24 +1735,44 @@ fn handle_cmd(state: &Rc<RefCell<State>>, registry: &RegistryRc, cmd: Cmd) {
                     let _ = reply.send(Err(SinkError::UnknownSink(bus_name)));
                     return;
                 }
-                let hardware_member = s.hardware_inputs.contains_key(&member);
+                let hardware = s
+                    .hardware_inputs
+                    .get(&member)
+                    .map(|(_, level, muted)| hardware_send_gain(percent, *level, *muted));
+                let included = s
+                    .bus_members
+                    .get(&bus_name)
+                    .is_some_and(|members| members.contains(&member));
                 let key = (bus_name, member);
                 // Touching the fader is the retry signal for a failed build.
                 s.send_gain_failed.remove(&key);
-                if hardware_member {
+                if hardware.is_some() {
                     s.hardware_route_gains.insert(key.clone(), percent);
                 }
-                if percent == 100 {
+                // What this mix must hear: a hardware input's own level
+                // counts too.
+                let gain = hardware.unwrap_or(percent);
+                let old = s.bus_member_gains.get(&key).copied().unwrap_or(100);
+                if gain == 100 {
                     s.bus_member_gains.remove(&key);
                 } else {
-                    s.bus_member_gains.insert(key.clone(), percent);
+                    s.bus_member_gains.insert(key.clone(), gain);
                 }
                 // Live re-tune - no relink, so a drag never clicks.
                 if let Some(handle) = s.send_gains.get(&key) {
-                    handle.set_gain_percent(percent);
+                    handle.set_gain_percent(gain);
                 }
+                retune_only(
+                    included,
+                    old,
+                    gain,
+                    hardware.is_some(),
+                    s.bus_links.contains_key(&key) && s.send_gain_in_links.contains_key(&key),
+                )
+            };
+            if !retuned {
+                ensure_all_links(state);
             }
-            ensure_all_links(state);
             let _ = reply.send(Ok(()));
         }
         Cmd::SetHardwareInput {
@@ -2001,6 +2040,23 @@ mod tests {
             channel: channel.map(str::to_string),
             index: None,
         }
+    }
+
+    #[test]
+    fn a_send_is_retuned_in_place_only_while_its_insert_stays() {
+        assert_eq!(hardware_send_gain(50, 50, false), 25);
+        assert_eq!(hardware_send_gain(100, 80, true), 0);
+        assert!(retune_only(true, 70, 60, false, true));
+        assert!(
+            retune_only(true, 70, 0, false, true),
+            "a silent channel keeps its insert"
+        );
+        assert!(!retune_only(true, 70, 0, true, true));
+        assert!(!retune_only(true, 0, 70, true, true));
+        assert!(!retune_only(true, 100, 99, false, true));
+        assert!(!retune_only(true, 99, 100, false, true));
+        assert!(!retune_only(true, 70, 60, false, false));
+        assert!(!retune_only(false, 70, 60, false, true));
     }
 
     #[test]

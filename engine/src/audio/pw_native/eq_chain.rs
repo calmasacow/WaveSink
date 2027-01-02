@@ -9,7 +9,7 @@ use pw::spa;
 use spa::pod::Pod;
 
 use crate::audio::pw_native::eq::{EqEngine, EqParams};
-use crate::audio::pw_native::ring::Ring;
+use crate::audio::pw_native::ring::{Ring, CHUNK};
 use crate::audio::types::EqConfig;
 use crate::error::SinkError;
 
@@ -75,7 +75,7 @@ impl EqChainHandle {
         let params = Arc::new(EqParams::from_config(config));
         // Interleaved stereo: 8192 samples = the same ~85 ms of headroom at
         // 48 kHz as the mic's 4096 mono; real added latency is one quantum.
-        let ring = Arc::new(Ring::new(8192));
+        let ring = Arc::new(Ring::for_stereo_insert());
 
         // Capture stage (channel monitor -> EQ -> ring): passive like the
         // meters, since the EQ tap must not keep an idle channel running.
@@ -99,7 +99,7 @@ impl EqChainHandle {
                 engine: EqEngine::new(48000.0),
                 params: params.clone(),
                 ring: ring.clone(),
-                scratch: Vec::with_capacity(8192),
+                scratch: Vec::with_capacity(CHUNK),
             })
             .param_changed(|_, ctx, id, param| {
                 // Coefficients are rate-relative: redesign on renegotiation.
@@ -125,18 +125,15 @@ impl EqChainHandle {
                 let Some(bytes) = data.data() else { return };
 
                 let n = (valid.min(bytes.len())) / 4;
-                ctx.scratch.clear();
-                ctx.scratch.extend(
-                    bytes[..n * 4]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|b| f32::from_ne_bytes(*b)),
-                );
-
-                ctx.engine
-                    .process_interleaved(&mut ctx.scratch, &ctx.params);
-                ctx.ring.push(&ctx.scratch);
+                ctx.ring.expect(n);
+                for chunk in bytes[..n * 4].as_chunks::<4>().0.chunks(CHUNK) {
+                    ctx.scratch.clear();
+                    ctx.scratch
+                        .extend(chunk.iter().map(|b| f32::from_ne_bytes(*b)));
+                    ctx.engine
+                        .process_interleaved(&mut ctx.scratch, &ctx.params);
+                    ctx.ring.push(&ctx.scratch);
+                }
             })
             .register()
             .map_err(|e| err("capture listener", e))?;

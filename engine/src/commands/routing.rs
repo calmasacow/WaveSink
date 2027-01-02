@@ -51,6 +51,9 @@ pub fn route_app(state: &AppState, stream_index: u32, sink_name: &str) -> Result
         }
         // The user explicitly placed these streams; don't auto-route them
         // again.
+        for serial in siblings.iter().map(|s| s.serial).chain([stream.serial]) {
+            mixer.failed_routes.remove(&serial);
+        }
         mixer.auto_routed.insert(stream.serial);
         mixer.auto_routed.extend(siblings.iter().map(|s| s.serial));
         crate::commands::profiles::autosave_active(&mixer);
@@ -70,6 +73,7 @@ pub fn route_app(state: &AppState, stream_index: u32, sink_name: &str) -> Result
         }
     }
 
+    state.invalidate_streams();
     assignments.save().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -129,6 +133,7 @@ pub fn rename_app_on(
         mixer.aliases.set(&match_prop, &match_value, &alias);
         mixer.aliases.clone()
     };
+    state.invalidate_streams();
     aliases.save().map_err(|e| e.to_string())
 }
 
@@ -136,7 +141,9 @@ pub fn set_app_volume_on(state: &AppState, stream_index: u32, volume: u8) -> Res
     state
         .backend
         .set_app_volume(stream_index, volume.min(MAX_VOLUME))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    state.invalidate_streams();
+    Ok(())
 }
 
 #[cfg(test)]

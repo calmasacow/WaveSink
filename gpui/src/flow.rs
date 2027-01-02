@@ -274,6 +274,9 @@ impl WaveSink {
         let height = columns.iter().map(Vec::len).max().unwrap_or(0).max(1) as f32 * 60.;
         let reduced = cx.theme().reduced_motion;
         let elapsed = self.started.elapsed().as_secs_f32();
+        // Only a traced wire that carries sound has anything to animate.
+        self.flow_moving
+            .set(!reduced && edges.iter().any(|&index| !wires[index].silent));
         let headings = div().flex().gap(px(gap)).children(TITLES.map(|title| {
             label(title, 12., SECONDARY)
                 .w(px(card_width))

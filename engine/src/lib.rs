@@ -12,6 +12,7 @@ mod persistence;
 pub(crate) mod routing_model;
 mod service;
 mod state;
+mod triggers;
 pub use service::run;
 
 use std::collections::HashMap;

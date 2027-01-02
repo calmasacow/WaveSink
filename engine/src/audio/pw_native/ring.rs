@@ -10,7 +10,17 @@ pub struct Ring {
     write: AtomicUsize,
     /// Next read position (consumer-owned).
     read: AtomicUsize,
+    /// Most samples kept unread; also the most delay a stall can leave.
+    window: AtomicUsize,
 }
+
+/// Samples kept unread at ordinary quanta (~85 ms of stereo at 48 kHz).
+const WINDOW: usize = 8192;
+/// Room for two cycles of PipeWire's largest quantum, 8192 stereo frames.
+const CAPACITY: usize = 4 * WINDOW;
+/// Samples the audio callbacks process at a time: whole stereo frames, and
+/// the size their scratch buffers are allocated at.
+pub const CHUNK: usize = 8192;
 
 impl Ring {
     /// Capacity is rounded up to a power of two; effective capacity is
@@ -22,7 +32,23 @@ impl Ring {
             buf: buf.into_boxed_slice(),
             write: AtomicUsize::new(0),
             read: AtomicUsize::new(0),
+            window: AtomicUsize::new(cap),
         }
+    }
+
+    /// A ring between the capture and playback sides of an insert.
+    pub fn for_stereo_insert() -> Self {
+        let ring = Self::new(CAPACITY);
+        ring.window.store(WINDOW, Ordering::Relaxed);
+        ring
+    }
+
+    /// Announce a cycle of `samples` before pushing it in chunks. A cycle
+    /// too large for the window widens it, so none of it is overwritten
+    /// unread; ordinary quanta keep the short delay.
+    pub fn expect(&self, samples: usize) {
+        self.window
+            .fetch_max((samples * 2).min(self.buf.len()), Ordering::Relaxed);
     }
 
     fn mask(&self) -> usize {
@@ -42,9 +68,9 @@ impl Ring {
         // If the producer lapped the consumer, advance the read cursor so
         // the consumer only ever sees the freshest window.
         let r = self.read.load(Ordering::Acquire);
-        let len = self.buf.len();
-        if w.wrapping_sub(r) > len {
-            self.read.store(w.wrapping_sub(len), Ordering::Release);
+        let window = self.window.load(Ordering::Relaxed);
+        if w.wrapping_sub(r) > window {
+            self.read.store(w.wrapping_sub(window), Ordering::Release);
         }
     }
 
@@ -70,6 +96,25 @@ impl Ring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_largest_quantum_survives_in_order_and_small_ones_stay_short() {
+        let ring = Ring::for_stereo_insert();
+        ring.push(&vec![0.0; 3 * WINDOW]);
+        assert_eq!(ring.pop(&mut vec![0.0; CAPACITY]), WINDOW);
+
+        // 8192 numbered stereo frames, as the callbacks push them.
+        let cycle: Vec<f32> = (0..2 * 8192).map(|i| i as f32).collect();
+        for _ in 0..3 {
+            ring.expect(cycle.len());
+            for chunk in cycle.chunks(CHUNK) {
+                ring.push(chunk);
+            }
+            let mut out = vec![0.0; cycle.len()];
+            assert_eq!(ring.pop(&mut out), cycle.len());
+            assert_eq!(out, cycle);
+        }
+    }
 
     #[test]
     fn roundtrip_and_underrun() {

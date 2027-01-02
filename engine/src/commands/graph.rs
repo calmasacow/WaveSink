@@ -36,21 +36,45 @@ pub(crate) fn apply_mix_level(state: &AppState, mix: &MixDef) {
 }
 
 /// Create (or adopt) and fully configure one mix: node, members, sends,
-/// level and outputs.
+/// level and outputs. What failed is kept for the UI to show and retry.
 pub(crate) fn bring_up_mix(state: &AppState, model: &RoutingModel, mix: &MixDef, prefs: &Prefs) {
-    if let Err(e) = state
-        .backend
-        .create_bus(&mix.id, &prefs.decorate(&mix.label))
-    {
-        eprintln!("wavesink: creating mix {} failed: {e}", mix.id);
-        return;
+    let backend = &state.backend;
+    let issue = match backend.create_bus(&mix.id, &prefs.decorate(&mix.label)) {
+        Err(e) => Some(format!("The mix could not be created: {e}")),
+        Ok(()) => {
+            let routes = apply_mix_routes(state, model, &mix.id);
+            apply_mix_level(state, mix);
+            let outputs = backend.set_mix_outputs(&mix.id, &mix.output_bindings);
+            routes
+                .map_err(|e| format!("Its inputs could not be connected: {e}"))
+                .and(outputs.map_err(|e| format!("Its outputs could not be connected: {e}")))
+                .err()
+        }
+    };
+    let mut issues = crate::state::lock(&state.mix_issues);
+    match issue {
+        Some(issue) => {
+            eprintln!("wavesink: mix {}: {issue}", mix.id);
+            issues.insert(mix.id.clone(), issue);
+        }
+        None => {
+            issues.remove(&mix.id);
+        }
     }
-    if let Err(e) = apply_mix_routes(state, model, &mix.id) {
-        eprintln!("wavesink: routes for mix {} failed: {e}", mix.id);
-    }
-    apply_mix_level(state, mix);
-    if let Err(e) = state.backend.set_mix_outputs(&mix.id, &mix.output_bindings) {
-        eprintln!("wavesink: outputs for mix {} failed: {e}", mix.id);
+}
+
+/// Set a mix up again after a failure.
+pub(crate) fn retry_mix(state: &AppState, id: &str) -> Result<(), String> {
+    let _rebuild = state.lock_bus_rebuild();
+    let (model, prefs) = {
+        let mixer = state.lock_mixer()?;
+        (mixer.routing.clone(), mixer.prefs.clone())
+    };
+    let mix = model.mix(id).ok_or_else(|| format!("unknown mix {id}"))?;
+    bring_up_mix(state, &model, mix, &prefs);
+    match crate::state::lock(&state.mix_issues).get(id) {
+        Some(issue) => Err(issue.clone()),
+        None => Ok(()),
     }
 }
 
@@ -78,10 +102,11 @@ pub(crate) fn bring_up(
             .backend
             .set_sink_mute(&channel.id, channel.muted)
             .map_err(|e| e.to_string())?;
-        if let Some(config) = eq.configs.get(&channel.id) {
-            if let Err(e) = state.backend.set_channel_eq(&channel.id, config) {
-                eprintln!("wavesink: eq restore for {} failed: {e}", channel.id);
-            }
+        // No saved EQ means none: a channel kept across a profile switch
+        // would otherwise go on playing the last profile's.
+        let config = eq.configs.get(&channel.id).cloned().unwrap_or_default();
+        if let Err(e) = state.backend.set_channel_eq(&channel.id, &config) {
+            eprintln!("wavesink: eq restore for {} failed: {e}", channel.id);
         }
     }
     // Hardware inputs before the mixes: a mix's send levels for them are only

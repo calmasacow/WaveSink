@@ -19,7 +19,7 @@ fn unit_path(name: &str) -> Result<PathBuf, SinkError> {
 }
 
 fn render_unit() -> Result<String, SinkError> {
-    let exe = std::env::current_exe()
+    let exe = crate::host::launch_path()
         .map_err(|e| SinkError::Config(format!("cannot resolve own executable path: {e}")))?;
     // Quote for systemd's unit syntax so paths with spaces (or quotes -
     // however unlikely) don't split into command + arguments.
@@ -108,12 +108,27 @@ pub fn migrate_legacy_unit() -> Result<(), SinkError> {
 }
 
 pub fn is_enabled() -> bool {
+    status() == Some(true)
+}
+
+/// Whether WaveSink starts at login, or `None` when systemd gave no answer.
+pub fn status() -> Option<bool> {
     if let Err(error) = migrate_legacy_unit() {
         eprintln!("wavesink: autostart migration failed: {error}");
     }
-    systemctl(&["is-enabled", UNIT_NAME])
-        .map(|out| out.status.success())
-        .unwrap_or(false)
+    let out = systemctl(&["is-enabled", UNIT_NAME]).ok()?;
+    parse_status(
+        out.status.success(),
+        &String::from_utf8_lossy(&out.stdout),
+        &String::from_utf8_lossy(&out.stderr),
+    )
+}
+
+/// A disabled or missing unit also fails `is-enabled`, but names its state;
+/// an unreachable systemd only prints an error.
+fn parse_status(success: bool, stdout: &str, stderr: &str) -> Option<bool> {
+    let answered = !stdout.trim().is_empty() || stderr.contains("No such file");
+    (success || answered).then_some(success)
 }
 
 pub fn enable() -> Result<(), SinkError> {
@@ -154,6 +169,21 @@ pub fn disable() -> Result<(), SinkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreachable_systemd_is_not_reported_as_off() {
+        assert_eq!(parse_status(true, "enabled\n", ""), Some(true));
+        assert_eq!(parse_status(false, "disabled\n", ""), Some(false));
+        assert_eq!(
+            parse_status(
+                false,
+                "",
+                "Failed to get unit file state for wavesink.service: No such file or directory"
+            ),
+            Some(false)
+        );
+        assert_eq!(parse_status(false, "", "Failed to connect to bus"), None);
+    }
 
     #[test]
     fn unit_renders_with_exe_and_session_anchor() {

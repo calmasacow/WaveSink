@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use crate::audio::identity::{self, Identity};
 use crate::audio::types::AppStream;
 use crate::audio::{icons, steam};
 use crate::mixer::state::MixerState;
 use crate::persistence::assignments::identity_key;
-use crate::state::AppState;
+use crate::state::{lock, AppState};
 
 /// How often the poll force-saves app history to refresh `last_seen` on disk.
 const SEEN_FLUSH_SECS: u64 = 15 * 60;
@@ -17,7 +18,8 @@ pub fn refresh_streams(state: &AppState) -> Result<Vec<AppStream>, String> {
         .refresh_gate
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut streams = live_streams(state)?;
+    let generation = lock(&state.inventory).generation;
+    let mut streams = live_streams(state).inspect_err(|_| state.invalidate_streams())?;
     // A stream whose client facts are arriving may yet resolve to a different
     // identity, so recording/adopting/auto-routing it would stick.
     streams.retain(|s| s.settled);
@@ -87,18 +89,48 @@ pub fn refresh_streams(state: &AppState) -> Result<Vec<AppStream>, String> {
         }
     }
     for (index, target, app_name) in planned {
-        match state.backend.move_stream_to_sink(index, &target) {
-            // Reflect the successful move in the snapshot returned to the UI.
-            Ok(()) => {
-                if let Some(s) = streams.iter_mut().find(|s| s.index == index) {
-                    s.assigned_sink = Some(target);
-                }
-            }
-            Err(e) => eprintln!("wavesink: auto-route of {app_name} (#{index}) failed: {e}"),
+        let Some(stream) = streams.iter_mut().find(|s| s.index == index) else {
+            continue;
+        };
+        let result = state
+            .backend
+            .move_stream_to_sink(index, &target)
+            .map_err(|e| e.to_string());
+        if let Err(e) = &result {
+            eprintln!("wavesink: auto-route of {app_name} (#{index}) failed: {e}");
+        }
+        state
+            .lock_mixer()?
+            .note_route(stream, &target, result.clone());
+        // Reflect a successful move in the snapshot returned to the UI.
+        if result.is_ok() {
+            stream.assigned_sink = Some(target);
         }
     }
 
+    let mut inventory = lock(&state.inventory);
+    if inventory.generation == generation {
+        inventory.streams = Some((Instant::now(), streams.clone()));
+    }
+    drop(inventory);
     Ok(streams)
+}
+
+/// How long the enforcer's last scan stands in for a new one.
+const INVENTORY_MAX_AGE: Duration = Duration::from_secs(1);
+
+/// The streams to show: the enforcer's latest scan, or a new one when that is
+/// missing, old, or from before an edit.
+pub fn shown_streams(state: &AppState) -> Result<Vec<AppStream>, String> {
+    let recent = lock(&state.inventory)
+        .streams
+        .as_ref()
+        .filter(|(at, _)| at.elapsed() < INVENTORY_MAX_AGE)
+        .map(|(_, streams)| streams.clone());
+    match recent {
+        Some(streams) => Ok(streams),
+        None => refresh_streams(state),
+    }
 }
 
 /// The live streams as the UI sees them: identities resolved, icons found.
@@ -323,6 +355,121 @@ mod tests {
             1,
             "a manual re-route must not be fought"
         );
+    }
+
+    fn firefox_state(backend: &Arc<MockBackend>) -> AppState {
+        let state = AppState::new(backend.clone());
+        let mut mixer = state.lock_mixer().expect("mixer");
+        mixer.init_test_defaults();
+        mixer
+            .assignments
+            .set("application.name", "Firefox", "sink_game");
+        drop(mixer);
+        state
+    }
+
+    fn skip_wait(state: &AppState) {
+        for failed in state
+            .lock_mixer()
+            .expect("mixer")
+            .failed_routes
+            .values_mut()
+        {
+            failed.retry_at = Instant::now();
+        }
+    }
+
+    #[test]
+    fn a_failed_auto_route_is_retried_until_it_lands_or_gives_up() {
+        use crate::mixer::state::MAX_ROUTE_ATTEMPTS;
+        use std::sync::atomic::Ordering;
+        let _cfg = TempConfig::new("refresh-retry");
+        let firefox = || vec![stream(7, 100, "Firefox", None)];
+
+        let backend = Arc::new(MockBackend::with_streams(firefox()));
+        backend.failing_moves.store(1, Ordering::Relaxed);
+        let state = firefox_state(&backend);
+        refresh_streams(&state).expect("fails");
+        refresh_streams(&state).expect("waits");
+        assert_eq!(backend.moves().len(), 1, "no retry before its time");
+        skip_wait(&state);
+        refresh_streams(&state).expect("retries");
+        assert_eq!(backend.moves().len(), 2);
+        assert!(state.lock_mixer().unwrap().failed_routes.is_empty());
+
+        let backend = Arc::new(MockBackend::with_streams(firefox()));
+        backend.failing_moves.store(u32::MAX, Ordering::Relaxed);
+        let state = firefox_state(&backend);
+        for _ in 0..MAX_ROUTE_ATTEMPTS + 3 {
+            refresh_streams(&state).expect("pass");
+            skip_wait(&state);
+        }
+        assert_eq!(backend.moves().len(), MAX_ROUTE_ATTEMPTS as usize);
+        assert_eq!(state.lock_mixer().unwrap().failed_routes.len(), 1);
+        // A manual retry that works clears the failure.
+        backend.failing_moves.store(0, Ordering::Relaxed);
+        crate::commands::routing::route_app(&state, 7, "sink_game").expect("manual");
+        assert!(state.lock_mixer().unwrap().failed_routes.is_empty());
+    }
+
+    #[test]
+    fn a_failed_auto_route_is_dropped_when_the_stream_or_rule_moves_on() {
+        use std::sync::atomic::Ordering;
+        let _cfg = TempConfig::new("refresh-retry-stop");
+        for case in ["moved", "rule", "gone"] {
+            let backend = Arc::new(MockBackend::with_streams(vec![stream(
+                7, 100, "Firefox", None,
+            )]));
+            backend.failing_moves.store(1, Ordering::Relaxed);
+            let state = firefox_state(&backend);
+            refresh_streams(&state).expect("fails");
+            skip_wait(&state);
+            match case {
+                "moved" => backend.set_assigned(7, Some("sink_chat")),
+                "rule" => state.lock_mixer().unwrap().assignments.set(
+                    "application.name",
+                    "Firefox",
+                    "sink_chat",
+                ),
+                // Its node id now belongs to another app.
+                _ => backend.replace_streams(vec![stream(7, 200, "Zoom", None)]),
+            }
+            refresh_streams(&state).expect("pass");
+            assert_eq!(backend.moves().len(), 1, "{case}");
+            assert!(
+                state.lock_mixer().unwrap().failed_routes.is_empty(),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shown_inventory_reuses_the_last_scan_until_an_edit() {
+        let _cfg = TempConfig::new("inventory");
+        let backend = Arc::new(MockBackend::with_streams(vec![stream(
+            7, 100, "Firefox", None,
+        )]));
+        let state = firefox_state(&backend);
+        let scans = || {
+            let calls = backend.calls();
+            calls
+                .iter()
+                .filter(|c| **c == crate::audio::mock::Call::ListStreams)
+                .count()
+        };
+        refresh_streams(&state).expect("enforcer");
+        let shown = shown_streams(&state).expect("shown");
+        assert_eq!(shown[0].assigned_sink.as_deref(), Some("sink_game"));
+        assert_eq!(scans(), 1);
+        crate::commands::apps::set_app_ignored_on(
+            &state,
+            "application.name".into(),
+            "Firefox".into(),
+            true,
+        )
+        .expect("ignore");
+        assert!(shown_streams(&state).expect("fresh").is_empty());
+        assert_eq!(scans(), 2);
     }
 
     #[test]

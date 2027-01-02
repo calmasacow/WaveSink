@@ -56,19 +56,14 @@ pub fn get_omarchy_theme() -> Option<OmarchyTheme> {
     })
 }
 
-pub fn get_autostart() -> bool {
-    autostart::is_enabled()
-}
-
 /// Enable/disable the systemd user unit for autostart on login.
-pub fn set_autostart(enabled: bool) -> Result<bool, String> {
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
     let result = if enabled {
         autostart::enable()
     } else {
         autostart::disable()
     };
-    result.map_err(|e| e.to_string())?;
-    Ok(autostart::is_enabled())
+    result.map_err(|e| e.to_string())
 }
 
 pub fn set_start_minimized_on(state: &AppState, minimized: bool) -> Result<(), String> {
@@ -106,6 +101,7 @@ pub(crate) fn update_meter_prefs(
 }
 
 pub fn reset_app_on(app: &crate::host::Host) -> Result<(), String> {
+    let _job = app.state().begin_job("resetting WaveSink")?;
     // Restore desktop integration before deleting its rollback record.
     crate::omarchy::configure("remove", false)?;
     // Best-effort teardown - the relaunch recreates everything anyway.

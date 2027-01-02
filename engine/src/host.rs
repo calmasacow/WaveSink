@@ -41,6 +41,7 @@ impl Host {
     }
 
     pub fn profile_changed(&self) {
+        self.state().invalidate_streams();
         self.refresh_tray();
         self.hub().mark_dirty();
     }
@@ -51,11 +52,21 @@ impl Host {
 
     pub fn restart(&self) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
-        let path = std::env::current_exe().map_err(|error| error.to_string())?;
+        let path = launch_path().map_err(|error| error.to_string())?;
         Err(std::process::Command::new(path)
             .arg("--minimized")
             .exec()
             .to_string())
+    }
+}
+
+/// What to run to start WaveSink again. Inside an AppImage our own path is a
+/// mount that is gone after a restart, and holds the old version after an
+/// update.
+pub(crate) fn launch_path() -> std::io::Result<std::path::PathBuf> {
+    match std::env::var_os("APPIMAGE") {
+        Some(image) if crate::commands::update::install_kind().self_updates() => Ok(image.into()),
+        _ => std::env::current_exe(),
     }
 }
 

@@ -163,6 +163,7 @@ pub fn set_app_ignored_on(
         }
         mixer.seen.clone()
     };
+    state.invalidate_streams();
     seen.save().map_err(|e| e.to_string())
 }
 
@@ -183,6 +184,7 @@ pub fn forget_app_on(
             mixer.aliases.clone(),
         )
     };
+    state.invalidate_streams();
     seen.save().map_err(|e| e.to_string())?;
     assignments.save().map_err(|e| e.to_string())?;
     aliases.save().map_err(|e| e.to_string())?;
@@ -208,6 +210,7 @@ pub fn set_app_assignment_on(
         crate::commands::profiles::autosave_active(&mixer);
         mixer.assignments.clone()
     };
+    state.invalidate_streams();
     assignments.save().map_err(|e| e.to_string())?;
     Ok(())
 }

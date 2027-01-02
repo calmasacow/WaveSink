@@ -8,6 +8,7 @@ use ely_gpui_component::{
     buttons::{Button, ButtonVariant},
     forms::{Choice, Input as TextField, InputEvent, Select, TextInput},
     overlays::Popover,
+    primitives::Tooltip,
     theme::ControlSize,
 };
 use gpui::{
@@ -20,8 +21,18 @@ use std::{collections::BTreeSet, path::PathBuf};
 use crate::{
     WaveSink,
     audio::{AudioApp, Input, Mix},
+    board::{self, Meter, Source, pinned, reveal},
     ui::*,
 };
+
+/// The matrix starts this far into its scroll area.
+const EDGE_X: f32 = 24.;
+const EDGE_Y: f32 = 20.;
+const GAP: f32 = 8.;
+const HEADER: f32 = 70.;
+const ROW: f32 = 48.;
+/// The narrowest an input strip can be and still show its name.
+const STRIP: f32 = 320.;
 
 struct StripDrag {
     id: String,
@@ -70,35 +81,75 @@ impl WaveSink {
         let model = &self.desktop.mixer;
         let count = model.mixes.len();
         let available =
-            (width - 76. - 48. - 52. - 8. * (count + 1) as f32).max(288. + 188. * count as f32);
-        let source_width =
-            (available * 1.25 / (count as f32 + 1.25)).clamp(288., available - 188. * count as f32);
+            (width - 76. - 48. - 52. - GAP * (count + 1) as f32).max(STRIP + 188. * count as f32);
+        let source_width = (available * 1.25 / (count as f32 + 1.25))
+            .clamp(STRIP, available - 188. * count as f32);
         let mix_width = if count == 0 {
             188.
         } else {
             (available - source_width) / count as f32
         };
-        let header = div()
+        // Everything left of the sends and above the strips stays in view.
+        let column = source_width + GAP;
+        let inset = (EDGE_X + column - GAP / 2., EDGE_Y + HEADER + GAP / 2.);
+        let board_width = available + 52. + GAP * (count + 1) as f32;
+        let board_height = HEADER + GAP + (ROW + GAP) * model.inputs.len() as f32 + ROW;
+        let scrolled = self.scroll.offset();
+        let (over_x, over_y) = (scrolled.x < px(0.), scrolled.y < px(0.));
+        let backing = |shown: bool, width: f32, height: f32| {
+            div()
+                .absolute()
+                .left(px(-EDGE_X))
+                .top(px(-EDGE_Y))
+                .w(px(width))
+                .h(px(height))
+                .block_mouse_except_scroll()
+                .when(shown, |back| back.bg(color(MAIN)))
+        };
+
+        let sends = div()
+            .absolute()
+            .left(px(column))
+            .top(px(HEADER + GAP))
             .flex()
-            .gap_2()
-            .child(
-                card(source_width, 70., MAIN)
-                    .bg(gpui::transparent_black())
-                    .border_0()
+            .flex_col()
+            .gap(px(GAP))
+            .children(model.inputs.iter().enumerate().map(|(row, input)| {
+                div()
                     .flex()
-                    .items_center()
-                    .px_3()
-                    .child(label("MIXER", 18., ACCENT_FG).font_weight(FontWeight::BOLD)),
-            )
-            .children(
-                model
-                    .mixes
-                    .iter()
-                    .map(|mix| self.mix_header(mix, mix_width, cx)),
-            )
+                    .gap(px(GAP))
+                    .children(model.mixes.iter().enumerate().map(|(index, mix)| {
+                        let cell = self.send_cell(input, mix, mix_width, inset, cx);
+                        let key = format!("{}:{}:send", input.id, mix.id);
+                        let left = EDGE_X + column + (mix_width + GAP) * index as f32;
+                        cell.on_key_up(cx.listener(move |app, _, _, cx| {
+                            board::focus(&app.board, Some(&key), cx);
+                            app.show_cell(Some((left, mix_width)), Some(row), column, cx);
+                        }))
+                    }))
+            }));
+        let header = div()
+            .absolute()
+            .left(px(column))
+            .top_0()
+            .flex()
+            .gap(px(GAP))
+            .child(backing(over_y, board_width, EDGE_Y + HEADER + GAP / 2.))
+            .children(model.mixes.iter().enumerate().map(|(index, mix)| {
+                let key = format!("{}:mix-gain", mix.id);
+                let left = EDGE_X + column + (mix_width + GAP) * index as f32;
+                div()
+                    .relative()
+                    .child(self.mix_header(mix, mix_width, inset.0, cx))
+                    .on_key_up(cx.listener(move |app, _, _, cx| {
+                        board::focus(&app.board, Some(&key), cx);
+                        app.show_cell(Some((left, mix_width)), None, column, cx);
+                    }))
+            }))
             .child(
                 icon_button("add-mix", IconName::Plus, "Add mix", 52., MUTED)
-                    .h(px(70.))
+                    .relative()
+                    .h(px(HEADER))
                     .border_1()
                     .border_dashed()
                     .border_color(color(BORDER))
@@ -106,6 +157,69 @@ impl WaveSink {
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.open_dialog(Dialog::NewMix, "", window, cx)
                     })),
+            );
+        let strips = div()
+            .absolute()
+            .left_0()
+            .top(px(HEADER + GAP))
+            .flex()
+            .flex_col()
+            .gap(px(GAP))
+            .child(backing(
+                over_x,
+                EDGE_X + column - GAP / 2.,
+                EDGE_Y + board_height,
+            ))
+            .children(model.inputs.iter().enumerate().map(|(row, input)| {
+                let key = format!("{}:gain", input.id);
+                div()
+                    .relative()
+                    .child(self.input_strip(input, source_width, inset.1, cx))
+                    .on_key_up(cx.listener(move |app, _, _, cx| {
+                        board::focus(&app.board, Some(&key), cx);
+                        app.show_cell(None, Some(row), column, cx);
+                    }))
+            }))
+            .child(
+                button("add-input", "Add input")
+                    .relative()
+                    .w(px(source_width))
+                    .h(px(ROW))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_1()
+                    .border_dashed()
+                    .border_color(color(BORDER))
+                    .rounded(px(9.))
+                    .bg(color(MAIN))
+                    .child(icon(IconName::Plus, 18., ACCENT_FG))
+                    .child(label("Add input", 11., SECONDARY))
+                    .child(div().flex_1())
+                    .child(label("Software or hardware", 9., MUTED))
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.open_dialog(Dialog::new_input(), "", window, cx)
+                    })),
+            );
+        let corner = div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .child(backing(
+                over_x || over_y,
+                EDGE_X + column - GAP / 2.,
+                EDGE_Y + HEADER + GAP / 2.,
+            ))
+            .child(
+                div()
+                    .relative()
+                    .w(px(source_width))
+                    .h(px(HEADER))
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .child(label("MIXER", 18., ACCENT_FG).font_weight(FontWeight::BOLD)),
             );
 
         div()
@@ -119,90 +233,75 @@ impl WaveSink {
                     .id("mixer-scroll")
                     .size_full()
                     .overflow_scroll()
-                    .px_6()
-                    .pt_5()
+                    .track_scroll(&self.scroll)
+                    .px(px(EDGE_X))
+                    .pt(px(EDGE_Y))
                     .pb(px(28.))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .w(px(available + 52. + 8. * (count + 1) as f32))
-                            .child(header)
-                            .children(model.inputs.iter().map(|input| {
-                                let peak = if input.muted {
-                                    0.
-                                } else {
-                                    self.levels
-                                        .inputs
-                                        .get(&input.id)
-                                        .copied()
-                                        .unwrap_or_default()
-                                };
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .child(self.input_strip(input, source_width, peak, cx))
-                                    .children(
-                                        model.mixes.iter().map(|mix| {
-                                            self.send_cell(input, mix, mix_width, peak, cx)
-                                        }),
-                                    )
-                            }))
-                            .child(
-                                button("add-input", "Add input")
-                                    .w(px(source_width))
-                                    .h(px(48.))
-                                    .px_3()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .border_1()
-                                    .border_dashed()
-                                    .border_color(color(BORDER))
-                                    .rounded(px(9.))
-                                    .bg(color(MAIN))
-                                    .child(icon(IconName::Plus, 18., ACCENT_FG))
-                                    .child(label("Add input", 11., SECONDARY))
-                                    .child(div().flex_1())
-                                    .child(label("Software or hardware", 9., MUTED))
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        app.open_dialog(Dialog::new_input(), "", window, cx)
-                                    })),
-                            ),
+                            .relative()
+                            .flex_shrink_0()
+                            .w(px(board_width))
+                            .h(px(board_height))
+                            .child(sends)
+                            .child(pinned(strips, &self.scroll, true, false))
+                            .child(pinned(header, &self.scroll, false, true))
+                            .child(pinned(corner, &self.scroll, true, true)),
                     ),
             )
     }
 
-    fn mix_header(&self, mix: &Mix, width: f32, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// Scroll a cell reached by keyboard out from under the pinned edges.
+    fn show_cell(
+        &self,
+        across: Option<(f32, f32)>,
+        row: Option<usize>,
+        column: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.scroll.bounds().size;
+        let old = self.scroll.offset();
+        let mut offset = old;
+        if let Some((left, width)) = across {
+            let pin = EDGE_X + column;
+            offset.x = px(reveal(offset.x.into(), left, width, pin, view.width.into()));
+        }
+        if let Some(row) = row {
+            let pin = EDGE_Y + HEADER + GAP;
+            let top = pin + (ROW + GAP) * row as f32;
+            offset.y = px(reveal(offset.y.into(), top, ROW, pin, view.height.into()));
+        }
+        if offset != old {
+            self.scroll.set_offset(offset);
+            cx.notify();
+        }
+    }
+
+    fn mix_header(
+        &self,
+        mix: &Mix,
+        width: f32,
+        inset: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let id = mix.id.clone();
         let edit = mix.clone();
-        let peak = if mix.muted {
-            0.
+        let (outputs, missing) = self.mix_outputs(&id);
+        let issue = self.desktop.mix_issues.contains_key(&id);
+        // A mix without outputs is for recording: nothing to report.
+        let status = if issue {
+            Some("Setup failed · open to retry".to_owned())
         } else {
-            self.levels.mixes.get(&id).copied().unwrap_or_default()
+            let connected = format!("{outputs} Output{}", if outputs == 1 { "" } else { "s" });
+            match (outputs, missing) {
+                (0, 0) => None,
+                (_, 0) => Some(connected),
+                (0, _) => Some(format!("{missing} disconnected")),
+                _ => Some(format!("{outputs} of {} connected", outputs + missing)),
+            }
         };
-        let outputs = self
-            .desktop
-            .routing
-            .mixes
-            .iter()
-            .find(|entry| entry.id == id)
-            .map_or(0, |entry| {
-                entry
-                    .output_bindings
-                    .iter()
-                    .filter(|binding| {
-                        binding.enabled
-                            && (binding.device == "@default"
-                                || self
-                                    .desktop
-                                    .outputs
-                                    .iter()
-                                    .any(|output| output.name == binding.device))
-                    })
-                    .count()
-            });
+        let key = format!("{id}:mix-gain");
+        let gain = self.gain(&key, mix.volume);
         let tint_name = if mix.muted {
             Some("gray")
         } else {
@@ -272,15 +371,15 @@ impl WaveSink {
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .when(outputs > 0, |body| {
-                                body.child(label(
-                                    format!(
-                                        "{outputs} Output{}",
-                                        if outputs == 1 { "" } else { "s" }
-                                    ),
-                                    10.,
-                                    MUTED,
-                                ))
+                            .when_some(status, |body, status| {
+                                let shade = if issue {
+                                    DANGER
+                                } else if missing > 0 {
+                                    WARNING
+                                } else {
+                                    MUTED
+                                };
+                                body.child(label(status, 10., shade).truncate())
                             }),
                     )
                     .child(
@@ -294,7 +393,7 @@ impl WaveSink {
                         .bg(gpui::transparent_black())
                         .border_0()
                         .on_click(cx.listener(move |app, _, _, _| {
-                            app.send("set_mix_mute", json!({"mix":mute_id}))
+                            app.send("set_mix_mute", json!({"mix":mute_id}));
                         })),
                     ),
             )
@@ -305,20 +404,28 @@ impl WaveSink {
                     .gap(px(7.))
                     .child(
                         fader(
-                            format!("{id}:mix-gain"),
+                            &self.board,
+                            Meter {
+                                key: key.clone(),
+                                title: format!("{} mix volume", mix.label),
+                                source: Source::Mix(id.clone()),
+                                scale: if muted { 0. } else { 1. },
+                                gain,
+                                send: false,
+                                peak_name: "peak",
+                                opacity: if muted { 0.56 } else { 1. },
+                                inset: (inset, 0.),
+                            },
                             format!("{} mix volume", mix.label),
-                            mix.volume,
-                            peak,
-                            self.desktop.mixer.meter_pro,
                             false,
                             {
                                 let weak = cx.weak_entity();
                                 move |volume, _, cx| {
-                                    let _ = weak.update(cx, |app, _| {
-                                        app.send(
-                                            "set_mix_volume",
-                                            json!({"mix":id,"volume":volume as u8}),
-                                        )
+                                    let _ = weak.update(cx, |app, cx| {
+                                        let volume = volume as u8;
+                                        let params = json!({"mix":id,"volume":volume});
+                                        app.drag(&key, volume, "set_mix_volume", params);
+                                        cx.notify();
                                     });
                                 }
                             },
@@ -326,7 +433,7 @@ impl WaveSink {
                         .flex_1(),
                     )
                     .child(
-                        label(volume(mix.volume, self.desktop.mixer.meter_pro), 10., MUTED)
+                        label(volume(gain, self.desktop.mixer.meter_pro), 10., MUTED)
                             .min_w(px(34.))
                             .text_right(),
                     ),
@@ -337,9 +444,11 @@ impl WaveSink {
         &self,
         input: &Input,
         width: f32,
-        peak: f32,
+        inset: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let key = format!("{}:gain", input.id);
+        let gain = self.gain(&key, input.volume);
         let id = input.id.clone();
         let edit = input.clone();
         let process = input.clone();
@@ -356,7 +465,7 @@ impl WaveSink {
             }))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .pl(px(7.))
             .pr(px(11.))
             .opacity(if muted { 0.55 } else { 1. })
@@ -385,7 +494,7 @@ impl WaveSink {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |app, _, _, _| {
-                            app.send("toggle_solo", json!({"input":solo_id}))
+                            app.send("toggle_solo", json!({"input":solo_id}));
                         }),
                     )
                     .on_click(cx.listener(move |app, _, window, cx| {
@@ -405,6 +514,47 @@ impl WaveSink {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
+                button(
+                    format!("{id}:solo"),
+                    if solo {
+                        format!("Exit solo of {}", input.label)
+                    } else {
+                        format!("Solo {}", input.label)
+                    },
+                )
+                .size(px(25.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color(if solo { ONLINE } else { EDGE }))
+                .bg(color(ACTIVE))
+                .child(
+                    // Filled here, above the button's own hover shade.
+                    label("S", 12., if solo { MAIN } else { SECONDARY })
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
+                        .when(solo, |mark| mark.bg(color(ONLINE)))
+                        .font_weight(FontWeight::BOLD),
+                )
+                .tooltip(Tooltip::text(if solo {
+                    "Exit solo and bring the other inputs back"
+                } else {
+                    "Solo: unmute this input and mute the others, in every mix"
+                }))
+                .on_click(cx.listener({
+                    let id = id.clone();
+                    move |app, _, _, _| {
+                        app.send("toggle_solo", json!({"input":id}));
+                    }
+                })),
+            )
+            .child(
                 icon_button(
                     format!("{id}:mute"),
                     volume_icon(muted),
@@ -414,26 +564,39 @@ impl WaveSink {
                 )
                 .border_0()
                 .on_click(cx.listener(move |app, _, _, _| {
-                    app.send("set_input_mute", json!({"input":mute_id}))
+                    app.send("set_input_mute", json!({"input":mute_id}));
                 })),
             )
             .child(
                 fader(
-                    format!("{id}:gain"),
+                    &self.board,
+                    Meter {
+                        key: key.clone(),
+                        title: format!("{} source volume", input.label),
+                        source: Source::Input(id.clone()),
+                        scale: if muted { 0. } else { 1. },
+                        gain,
+                        // A hardware level multiplies its sends directly.
+                        send: hardware,
+                        peak_name: if hardware {
+                            "peak before level"
+                        } else {
+                            "peak"
+                        },
+                        opacity: if muted { 0.55 } else { 1. },
+                        inset: (0., inset),
+                    },
                     format!("{} source volume", input.label),
-                    input.volume,
-                    peak,
-                    self.desktop.mixer.meter_pro,
                     false,
                     {
                         let weak = cx.weak_entity();
                         let id = id.clone();
                         move |volume, _, cx| {
-                            let _ = weak.update(cx, |app, _| {
-                                app.send(
-                                    "set_input_volume",
-                                    json!({"input":id,"volume":volume as u8}),
-                                )
+                            let _ = weak.update(cx, |app, cx| {
+                                let volume = volume as u8;
+                                let params = json!({"input":id,"volume":volume});
+                                app.drag(&key, volume, "set_input_volume", params);
+                                cx.notify();
                             });
                         }
                     },
@@ -460,7 +623,7 @@ impl WaveSink {
         input: &Input,
         mix: &Mix,
         width: f32,
-        peak: f32,
+        inset: (f32, f32),
         cx: &Context<Self>,
     ) -> Div {
         let cell = input.routes.get(&mix.id).cloned().unwrap_or_default();
@@ -470,10 +633,17 @@ impl WaveSink {
         let (input_id, mix_id) = (input.id.clone(), mix.id.clone());
         let (gain_input, gain_mix) = (input_id.clone(), mix_id.clone());
         let (mute_input, mute_mix) = (input_id.clone(), mix_id.clone());
-        let send_peak = if enabled && !muted {
-            peak * (f32::from(cell.send) / 100.).powi(3)
-        } else {
+        let fader_key = format!("{key}:send");
+        let gain = self.gain(&fader_key, cell.send);
+        // The engine multiplies the sound by the send. Hardware meters read
+        // before the input's own level, which the send then also carries.
+        let scale = if !enabled || muted || input.muted {
             0.
+        } else if input.kind == "hardware" {
+            let level = self.gain(&format!("{}:gain", input.id), input.volume);
+            f32::from(gain) / 100. * f32::from(level) / 100.
+        } else {
+            f32::from(gain) / 100.
         };
         card(width, 48., if enabled { SURFACE } else { MAIN })
             .flex()
@@ -496,25 +666,33 @@ impl WaveSink {
                     app.send(
                         "toggle_route",
                         json!({"input":input_id,"mix":mix_id,"field":"enabled"}),
-                    )
+                    );
                 })),
             )
             .child(
                 fader(
-                    format!("{key}:send"),
+                    &self.board,
+                    Meter {
+                        key: fader_key.clone(),
+                        title: format!("{} → {}", input.label, mix.label),
+                        source: Source::Input(input.id.clone()),
+                        scale,
+                        gain,
+                        send: true,
+                        peak_name: "est. peak",
+                        opacity: if enabled { 1. } else { 0.1 },
+                        inset,
+                    },
                     format!("{} to {} send level", input.label, mix.label),
-                    cell.send,
-                    send_peak,
-                    self.desktop.mixer.meter_pro,
                     !enabled,
                     {
                         let weak = cx.weak_entity();
                         move |send, _, cx| {
-                            let _ = weak.update(cx, |app, _| {
-                                app.send(
-                                    "set_route",
-                                    json!({"input":gain_input,"mix":gain_mix,"send":send as u8}),
-                                )
+                            let _ = weak.update(cx, |app, cx| {
+                                let send = send as u8;
+                                let params = json!({"input":gain_input,"mix":gain_mix,"send":send});
+                                app.drag(&fader_key, send, "set_route", params);
+                                cx.notify();
                             });
                         }
                     },
@@ -540,10 +718,37 @@ impl WaveSink {
                         app.send(
                             "toggle_route",
                             json!({"input":mute_input,"mix":mute_mix,"field":"muted"}),
-                        )
+                        );
                     }))
                 }),
             )
+    }
+
+    /// A mix's saved outputs that are switched on: connected, and missing.
+    fn mix_outputs(&self, id: &str) -> (usize, usize) {
+        let mixes = &self.desktop.routing.mixes;
+        let on = mixes
+            .iter()
+            .filter(|mix| mix.id == id)
+            .flat_map(|mix| &mix.output_bindings)
+            .filter(|binding| binding.enabled);
+        let (here, gone): (Vec<_>, Vec<_>) = on.partition(|binding| {
+            let outputs = &self.desktop.outputs;
+            binding.device == "@default" || outputs.iter().any(|o| o.name == binding.device)
+        });
+        (here.len(), gone.len())
+    }
+
+    /// What a channel is called, for an app that plays on it.
+    fn channel_name(&self, id: Option<&str>) -> String {
+        let inputs = &self.desktop.mixer.inputs;
+        id.map_or("the default output".into(), |id| {
+            inputs
+                .iter()
+                .find(|input| input.id == id)
+                .map_or(id, |input| &input.label)
+                .to_owned()
+        })
     }
 
     pub fn apps(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -652,6 +857,13 @@ impl WaveSink {
             .filter(|item| item.assigned_sink == app.assigned_sink)
             .filter_map(|item| item.index)
             .collect();
+        let failure = self
+            .desktop
+            .route_failures
+            .iter()
+            .find(|failure| streams.contains(&failure.index))
+            .cloned();
+        let retry = app.clone();
         let active = siblings
             .iter()
             .any(|item| item.assigned_sink == app.assigned_sink && item.active);
@@ -717,9 +929,42 @@ impl WaveSink {
                     .flex_1()
                     .min_w_0()
                     .child(title)
-                    .when_some(detail, |row, detail| row.child(label(detail, 12., MUTED))),
+                    .when_some(detail, |row, detail| row.child(label(detail, 12., MUTED)))
+                    .when_some(failure.as_ref(), |row, failure| {
+                        let text = format!(
+                            "Playing on {}, not {}. {}",
+                            self.channel_name(app.assigned_sink.as_deref()),
+                            self.channel_name(Some(&failure.target)),
+                            if failure.retrying {
+                                "Trying again…"
+                            } else {
+                                &failure.error
+                            },
+                        );
+                        row.child(label(text, 12., WARNING))
+                    }),
+            )
+            .when_some(
+                failure.filter(|failure| !failure.retrying),
+                |row, failure| {
+                    row.child(
+                        text_button(format!("{id}:retry"), "Retry").on_click(cx.listener(
+                            move |app, _, _, _| {
+                                app.edit(
+                                    "route_app",
+                                    json!({
+                                        "index":failure.index, "prop":retry.match_prop,
+                                        "value":retry.match_value, "sink":failure.target,
+                                    }),
+                                );
+                            },
+                        )),
+                    )
+                },
             )
             .when_some(app.index.zip(app.volume_percent), |row, (_, gain)| {
+                let key = format!("{id}:volume");
+                let gain = self.gain(&key, gain);
                 row.child(
                     div()
                         .w(px(180.))
@@ -734,11 +979,18 @@ impl WaveSink {
                                 {
                                     let weak = cx.weak_entity();
                                     move |volume, _, cx| {
-                                        let _ = weak.update(cx, |app, _| {
-                                            app.edit(
-                                                "set_app_volume",
-                                                json!({"indices":streams,"volume":volume as u8}),
-                                            )
+                                        let _ = weak.update(cx, |app, cx| {
+                                            let volume = volume as u8;
+                                            app.drag(
+                                                &key,
+                                                volume,
+                                                "desktop",
+                                                json!({
+                                                    "action":"set_app_volume",
+                                                    "indices":streams, "volume":volume,
+                                                }),
+                                            );
+                                            cx.notify();
                                         });
                                     }
                                 },
@@ -831,6 +1083,14 @@ impl WaveSink {
                             .map_or(id, |device| &device.description)
                             .clone()
                     });
+                let loaded = self
+                    .desktop
+                    .auto_switched
+                    .as_ref()
+                    .filter(|auto| active && &auto.profile == profile)
+                    .and(trigger.as_ref())
+                    .map(|device| format!("loaded when {device} connected"));
+                let trigger = loaded.or(trigger.map(|device| format!("auto-loads with {device}")));
                 let (name, bind, remove) = (profile.clone(), profile.clone(), profile.clone());
                 div()
                     .flex()
@@ -859,11 +1119,8 @@ impl WaveSink {
                                     .flex_1()
                                     .min_w_0()
                                     .child(label(profile.clone(), 12., FG).truncate())
-                                    .when_some(trigger, |row, device| {
-                                        row.child(
-                                            label(format!("auto-loads with {device}"), 9., MUTED)
-                                                .truncate(),
-                                        )
+                                    .when_some(trigger, |row, note| {
+                                        row.child(label(note, 9., MUTED).truncate())
                                     }),
                             )
                             .on_click(cx.listener(move |app, _, _, cx| {
@@ -965,14 +1222,18 @@ impl WaveSink {
                     Some(
                         row_shell(
                             "Start at login",
-                            "systemd user service, starts with your desktop session",
+                            if self.desktop.autostart_known {
+                                "systemd user service, starts with your desktop session"
+                            } else {
+                                "Status unavailable: systemd did not answer"
+                            },
                             tile_icon(IconName::Monitor),
                         )
                         .child(toggle(
                             "autostart",
                             autostart,
                             cx.listener(move |app, _, _, _| {
-                                app.edit("set_autostart", json!({"enabled":!autostart}))
+                                app.edit("set_autostart", json!({"enabled":!autostart}));
                             }),
                         )),
                     ),
@@ -987,7 +1248,7 @@ impl WaveSink {
                             "start-minimized",
                             minimized,
                             cx.listener(move |app, _, _, _| {
-                                app.edit("set_start_minimized", json!({"minimized":!minimized}))
+                                app.edit("set_start_minimized", json!({"minimized":!minimized}));
                             }),
                         ))
                     }),
@@ -1082,7 +1343,7 @@ impl WaveSink {
                                 },
                             )
                             .on_click(cx.listener(|app, _, _, _| {
-                                app.edit("set_panel", json!({"enabled":true}))
+                                app.edit("set_panel", json!({"enabled":true}));
                             })),
                         )]
                         .into_iter()
@@ -1143,8 +1404,7 @@ impl WaveSink {
                             tile_icon(IconName::Settings),
                         ).child(text_button("configure-hotkeys", "Set up hotkeys").on_click(
                             cx.listener(|app, _, _, _| {
-                                app.edit("configure_hotkeys", json!({}));
-                                app.edit("get_hotkeys", json!({}));
+                                app.start_job("configure_hotkeys", json!({}));
                             }),
                         ))
                     })),

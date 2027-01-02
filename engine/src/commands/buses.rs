@@ -84,6 +84,7 @@ pub fn remove_bus_on(state: &AppState, name: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let mut mixer = state.lock_mixer()?;
     mixer.routing.remove_mix(&name).map_err(|e| e.to_string())?;
+    crate::state::lock(&state.mix_issues).remove(&name);
     mixer.routing.save().map_err(|e| e.to_string())?;
     crate::commands::profiles::autosave_active(&mixer);
     Ok(())

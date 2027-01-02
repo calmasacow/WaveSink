@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::host::Host;
 
 use crate::hotkeys::{Action, Backend, HotkeyStatus, ShortcutInfo};
@@ -17,6 +19,16 @@ pub async fn get_hotkeys_on(app: &Host) -> Result<HotkeyStatus, String> {
 }
 
 pub async fn configure_hotkeys_on(app: &Host) -> Result<(), String> {
+    static OPEN: AtomicBool = AtomicBool::new(false);
+    if OPEN.swap(true, Ordering::AcqRel) {
+        return Err("the shortcut prompt is already open".into());
+    }
+    let result = prompt_for_hotkeys(app).await;
+    OPEN.store(false, Ordering::Release);
+    result
+}
+
+async fn prompt_for_hotkeys(app: &Host) -> Result<(), String> {
     match app.hotkeys().backend() {
         Backend::Portal(handle) => crate::hotkeys::portal::configure(&handle).await,
         Backend::X11(_) => Err("bindings are edited per shortcut on X11".into()),

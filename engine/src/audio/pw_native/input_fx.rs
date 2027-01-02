@@ -12,7 +12,7 @@ use spa::pod::Pod;
 
 use crate::audio::pw_native::dsp::{DspChain, DspSettings};
 use crate::audio::pw_native::levels::LevelStore;
-use crate::audio::pw_native::ring::Ring;
+use crate::audio::pw_native::ring::{Ring, CHUNK};
 use crate::error::SinkError;
 use crate::routing_model::FxChain;
 
@@ -154,7 +154,7 @@ impl InputFxHandle {
             .ok_or_else(|| SinkError::Config(format!("meter budget exhausted for {input_id}")))?;
         // Interleaved stereo: ~85 ms of headroom at 48 kHz; real added
         // latency is one quantum.
-        let ring = Arc::new(Ring::new(8192));
+        let ring = Arc::new(Ring::for_stereo_insert());
         // Node names must be plain: the input id carries "hardware:<node>".
         let key: String = input_id
             .chars()
@@ -192,7 +192,7 @@ impl InputFxHandle {
                 ring: ring.clone(),
                 levels,
                 level_slot,
-                scratch: Vec::with_capacity(8192),
+                scratch: Vec::with_capacity(CHUNK),
             })
             .param_changed(|_, ctx, id, param| {
                 // Track the negotiated rate so DSP time constants are right.
@@ -217,28 +217,23 @@ impl InputFxHandle {
                 let Some(bytes) = data.data() else { return };
 
                 let n = (valid.min(bytes.len())) / 4;
-                ctx.scratch.clear();
-                ctx.scratch.extend(
-                    bytes[..n * 4]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|b| f32::from_ne_bytes(*b)),
-                );
-
                 let settings = ctx.params.settings();
-                ctx.chain.process(&mut ctx.scratch, &settings);
-
                 // Post-FX level for the input's meter.
                 let mut peaks = [0.0f32; 2];
-                for (i, s) in ctx.scratch.iter().enumerate() {
-                    let ch = i & 1;
-                    peaks[ch] = peaks[ch].max(s.abs());
+                ctx.ring.expect(n);
+                for chunk in bytes[..n * 4].as_chunks::<4>().0.chunks(CHUNK) {
+                    ctx.scratch.clear();
+                    ctx.scratch
+                        .extend(chunk.iter().map(|b| f32::from_ne_bytes(*b)));
+                    ctx.chain.process(&mut ctx.scratch, &settings);
+                    for (i, s) in ctx.scratch.iter().enumerate() {
+                        let ch = i & 1;
+                        peaks[ch] = peaks[ch].max(s.abs());
+                    }
+                    ctx.ring.push(&ctx.scratch);
                 }
                 ctx.levels.raise(ctx.level_slot, 0, peaks[0]);
                 ctx.levels.raise(ctx.level_slot, 1, peaks[1]);
-
-                ctx.ring.push(&ctx.scratch);
             })
             .register()
             .map_err(|e| err("capture listener", e))?;

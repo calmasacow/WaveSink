@@ -3,7 +3,7 @@
 %global _build_id_links none
 
 Name:           wavesink
-Version:        1.5.1
+Version:        1.5.2
 Release:        1%{?dist}
 Summary:        Per-app audio routing and independent mixes for PipeWire
 

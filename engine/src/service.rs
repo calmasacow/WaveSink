@@ -65,6 +65,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     crate::hotkeys::start(app.clone());
     crate::spawn_level_emitter(app.clone(), levels);
     crate::spawn_route_enforcer(app.clone());
+    crate::triggers::spawn(app.clone());
     control::serve_listener(app.clone(), listener);
     if !headless {
         let tray_app = app.clone();

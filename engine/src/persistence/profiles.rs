@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -135,19 +137,52 @@ pub fn list() -> Result<Vec<ProfileInfo>, SinkError> {
         let path = entry.path();
         if path.extension().is_some_and(|ext| ext == "json") {
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                let trigger_device = fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|raw| serde_json::from_str::<Profile>(&raw).ok())
-                    .and_then(|p| p.trigger_device);
                 infos.push(ProfileInfo {
                     name: stem.to_string(),
-                    trigger_device,
+                    trigger_device: trigger_of(&path),
                 });
             }
         }
     }
     infos.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(infos)
+}
+
+/// A profile's trigger device, parsed again only when its file was replaced
+/// (every save renames a new file into place, so the inode changes).
+fn trigger_of(path: &std::path::Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    type Stamp = (u64, i64, i64, u64);
+    static CACHE: Mutex<BTreeMap<PathBuf, (Stamp, Option<String>)>> = Mutex::new(BTreeMap::new());
+
+    let meta = fs::metadata(path).ok()?;
+    let stamp = (meta.ino(), meta.mtime(), meta.mtime_nsec(), meta.len());
+    let mut cache = crate::state::lock(&CACHE);
+    if let Some((seen, trigger)) = cache.get(path) {
+        if *seen == stamp {
+            return trigger.clone();
+        }
+    }
+    let trigger = fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Profile>(&raw).ok())
+        .and_then(|p| p.trigger_device);
+    cache.insert(path.to_owned(), (stamp, trigger.clone()));
+    cache.retain(|path, _| path.exists());
+    trigger
+}
+
+/// Save a new profile. Never replaces a file, readable or not.
+pub fn create(profile: &Profile) -> Result<(), SinkError> {
+    let path = profile_path(&profile.name)?;
+    // Not `exists()`, which reports an unreadable path as free.
+    if fs::symlink_metadata(&path).is_ok() {
+        return Err(SinkError::Config(format!(
+            "profile \"{}\" already exists",
+            profile.name
+        )));
+    }
+    save(profile)
 }
 
 /// Set or clear the trigger device on an existing profile file.
@@ -202,6 +237,30 @@ pub fn delete(name: &str) -> Result<(), SinkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creating_a_profile_keeps_an_unreadable_one() {
+        let _cfg = crate::persistence::testing::TempConfig::new("profile-create");
+        let path = profile_path("Calls").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{ not json").unwrap();
+        assert!(crate::commands::profiles::create_blank_profile_on("Calls".into()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+        crate::commands::profiles::create_blank_profile_on("Music".into()).unwrap();
+        assert!(load("Music").is_ok());
+    }
+
+    #[test]
+    fn listing_follows_a_changed_trigger() {
+        let _cfg = crate::persistence::testing::TempConfig::new("profile-trigger");
+        crate::commands::profiles::create_blank_profile_on("Calls".into()).unwrap();
+        assert_eq!(list().unwrap()[0].trigger_device, None);
+        set_trigger("Calls", Some("headset".into())).unwrap();
+        assert_eq!(
+            list().unwrap()[0].trigger_device.as_deref(),
+            Some("headset")
+        );
+    }
 
     #[test]
     fn sanitize_accepts_reasonable_names() {

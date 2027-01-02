@@ -114,6 +114,7 @@ pub fn load_profile_on(state: &AppState, name: String) -> Result<(), String> {
         mixer.assignments = profile.assignments.clone();
         mixer.eq = profile.eq.clone();
         mixer.auto_routed.clear();
+        mixer.failed_routes.clear();
         mixer.assignments.clone()
     };
     target.save().map_err(|e| e.to_string())?;
@@ -121,14 +122,12 @@ pub fn load_profile_on(state: &AppState, name: String) -> Result<(), String> {
     profile.eq.save().map_err(|e| e.to_string())?;
     // The loaded profile becomes the live-bound (autosaving) one.
     set_active(state, Some(name))?;
+    *crate::state::lock(&state.auto_switched) = None;
     Ok(())
 }
 
 pub fn create_blank_profile_on(name: String) -> Result<(), String> {
     let name = profiles::sanitize_name(&name).map_err(|e| e.to_string())?;
-    if profiles::load(&name).is_ok() {
-        return Err(format!("profile \"{name}\" already exists"));
-    }
     // The starter layout: the classic channels, all in one mix that plays
     // to the system default output.
     let mut routing = crate::routing_model::RoutingModel::from_legacy(
@@ -147,7 +146,7 @@ pub fn create_blank_profile_on(name: String) -> Result<(), String> {
         buses: Default::default(),
         outputs: Default::default(),
     };
-    profiles::save(&profile).map_err(|e| e.to_string())
+    profiles::create(&profile).map_err(|e| e.to_string())
 }
 
 pub fn delete_profile_on(state: &AppState, name: String) -> Result<(), String> {

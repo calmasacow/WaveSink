@@ -9,7 +9,7 @@ use pipewire as pw;
 use pw::spa;
 use spa::pod::Pod;
 
-use crate::audio::pw_native::ring::Ring;
+use crate::audio::pw_native::ring::{Ring, CHUNK};
 use crate::error::SinkError;
 
 /// node.name prefixes of the send-gain helper streams (under
@@ -82,7 +82,7 @@ impl SendGainHandle {
         let err = |stage: &str, e: pw::Error| SinkError::Config(format!("send gain {stage}: {e}"));
         let gain_bits = Arc::new(AtomicU32::new(percent_to_gain(percent).to_bits()));
         // Same headroom as the EQ insert (~85 ms at 48 kHz).
-        let ring = Arc::new(Ring::new(8192));
+        let ring = Arc::new(Ring::for_stereo_insert());
 
         // ---- capture: member source -> gain -> ring ----
         // Passive: the insert must not keep an idle member awake by itself.
@@ -105,7 +105,7 @@ impl SendGainHandle {
             .add_local_listener_with_user_data(CaptureCtx {
                 gain_bits: gain_bits.clone(),
                 ring: ring.clone(),
-                scratch: Vec::with_capacity(8192),
+                scratch: Vec::with_capacity(CHUNK),
             })
             .process(|stream, ctx| {
                 let Some(mut buffer) = stream.dequeue_buffer() else {
@@ -118,19 +118,16 @@ impl SendGainHandle {
                 let valid = data.chunk().size() as usize;
                 let Some(bytes) = data.data() else { return };
 
-                // Clamp to the scratch buffer's capacity: an oversized quantum
-                // must drop samples, never reallocate on the RT thread.
-                let n = ((valid.min(bytes.len())) / 4).min(ctx.scratch.capacity());
+                let n = (valid.min(bytes.len())) / 4;
                 let gain = f32::from_bits(ctx.gain_bits.load(Ordering::Relaxed));
-                ctx.scratch.clear();
-                ctx.scratch.extend(
-                    bytes[..n * 4]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|b| f32::from_ne_bytes(*b) * gain),
-                );
-                ctx.ring.push(&ctx.scratch);
+                ctx.ring.expect(n);
+                // In chunks: the scratch buffer must never reallocate here.
+                for chunk in bytes[..n * 4].as_chunks::<4>().0.chunks(CHUNK) {
+                    ctx.scratch.clear();
+                    ctx.scratch
+                        .extend(chunk.iter().map(|b| f32::from_ne_bytes(*b) * gain));
+                    ctx.ring.push(&ctx.scratch);
+                }
             })
             .register()
             .map_err(|e| err("capture listener", e))?;

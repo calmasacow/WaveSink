@@ -126,6 +126,11 @@ pub fn ensure_private_dir(path: &std::path::Path) -> std::io::Result<()> {
 /// a crash mid-write leaves the old file or the new one, never truncated.
 pub fn write_atomic(path: &std::path::Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     use std::io::Write;
+    // Most edits leave one of the files they save as it was; flushing it
+    // again would only hold the mixer lock longer.
+    if std::fs::read(path).is_ok_and(|old| old == contents.as_ref()) {
+        return Ok(());
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -179,6 +184,14 @@ mod tests {
 
         write_atomic(&path, b"first").expect("first write");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+
+        // Saving the same bytes again must not touch the file.
+        let inode = |p: &std::path::Path| {
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap())
+        };
+        let before = inode(&path);
+        write_atomic(&path, b"first").expect("identical write");
+        assert_eq!(inode(&path), before);
 
         // A shorter follow-up must fully replace, not overlay, the old bytes.
         write_atomic(&path, b"second, longer contents").expect("overwrite");

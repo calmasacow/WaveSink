@@ -12,6 +12,9 @@ dbus-run-session -- python3 scripts/test-native-engine.py
 `cargo test` exercises the mock backend and persistence; the script runs the real
 engine on a private PipeWire server. Neither proves your live PipeWire graph.
 
+The script gives PipeWire a private `HOME`, because a network-speaker module in
+`~/.config/pipewire` would otherwise load and could play the test tone aloud.
+
 ## Live PipeWire smoke test
 
 Run the app with a working PipeWire and WirePlumber session:

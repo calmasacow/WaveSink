@@ -183,7 +183,15 @@ jobs:
           else
             gh release create "$tag" --draft --target "$GITHUB_SHA" --title "WaveSink $tag" \
               --generate-notes --notes-file <(cat <<'NOTES'
-          WaveSink now uses GPUI. Existing mixes, profiles and settings carry over. Quit the previous version from the tray before a manual upgrade. The new window can close while the mixer keeps running. Use Connect Audio in Edit mix for paired Bluetooth headphones.
+          Existing mixes, profiles and settings carry over. Quit the previous version from the tray before a manual upgrade.
+
+          - **Send meters now read correctly.** Bars look taller, but the sound has not changed, so there is no need to turn mixes down.
+          - Inputs have a Solo button, and mix names and inputs stay in view while the board scrolls.
+          - A profile bound to a device loads when the device connects, even with the window closed.
+          - Hardware input level changes now also reach sends below 100%.
+          - Lower CPU use, and packages no longer need WebKitGTK, GTK 3 or AppIndicator.
+
+          [All changes](https://github.com/calmasacow/WaveSink/blob/main/docs/releases/1.5.2.md)
 
           **Linux x86_64 — install the newest stable release:**
 

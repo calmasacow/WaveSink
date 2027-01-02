@@ -128,8 +128,9 @@ pub fn set_route_cell_on(
         send_percent,
         muted,
     } = cell;
-    let model = {
+    let (model, was_enabled) = {
         let mut mixer = state.lock_mixer()?;
+        let was_enabled = mixer.routing.cell(input_id, mix_id).enabled;
         mixer
             .routing
             .set_cell(
@@ -144,9 +145,20 @@ pub fn set_route_cell_on(
             .map_err(|e| e.to_string())?;
         mixer.routing.save().map_err(|e| e.to_string())?;
         crate::commands::profiles::autosave_active(&mixer);
-        mixer.routing.clone()
+        (mixer.routing.clone(), was_enabled)
     };
-    crate::commands::graph::apply_mix_routes(state, &model, mix_id).map_err(|e| e.to_string())
+    if enabled != was_enabled {
+        return crate::commands::graph::apply_mix_routes(state, &model, mix_id)
+            .map_err(|e| e.to_string());
+    }
+    if enabled {
+        // Same members: only this send moved.
+        state
+            .backend
+            .set_bus_member_gain(mix_id, input_id, model.member_gain(input_id, mix_id))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub fn toggle_solo_on(state: &AppState, input_id: &str) -> Result<(), String> {
@@ -174,6 +186,21 @@ pub fn toggle_solo_on(state: &AppState, input_id: &str) -> Result<(), String> {
             ),
         };
         applied.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Leave solo before its input goes, or the others would stay muted with
+/// nothing left to un-solo.
+pub fn end_solo_of(state: &AppState, input_id: &str) -> Result<(), String> {
+    let soloed = state
+        .lock_mixer()?
+        .routing
+        .solo
+        .as_ref()
+        .is_some_and(|solo| solo.input == input_id);
+    if soloed {
+        toggle_solo_on(state, input_id)?;
     }
     Ok(())
 }
@@ -264,6 +291,7 @@ pub fn update_hardware_input_on(
 }
 
 pub fn remove_hardware_input_on(state: &AppState, input_id: String) -> Result<(), String> {
+    end_solo_of(state, &input_id)?;
     let mut mixer = state.lock_mixer()?;
     mixer
         .routing
@@ -316,6 +344,7 @@ pub fn set_mix_outputs_on(
         .mix_mut(&mix_id)
         .map_err(|e| e.to_string())?
         .output_bindings = outputs;
+    crate::state::lock(&state.mix_issues).remove(&mix_id);
     mixer.routing.save().map_err(|e| e.to_string())?;
     crate::commands::profiles::autosave_active(&mixer);
     Ok(())
@@ -336,6 +365,7 @@ pub fn set_input_fx_on(state: &AppState, input_id: String, fx: FxChain) -> Resul
         input.fx = fx.clone();
         let hardware = input.kind == InputKind::Hardware;
         mixer.routing.save().map_err(|e| e.to_string())?;
+        crate::commands::profiles::autosave_active(&mixer);
         hardware
     };
     // Audio FX runs on hardware inputs; software channels have their EQ.
@@ -346,4 +376,130 @@ pub fn set_input_fx_on(state: &AppState, input_id: String, fx: FxChain) -> Resul
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::mock::{Call, MockBackend};
+    use crate::persistence::testing::TempConfig;
+    use crate::persistence::{eq::ChannelEq, profiles};
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    fn setup(backend: &Arc<MockBackend>) -> (AppState, String) {
+        let state = AppState::new(backend.clone());
+        let mut mixer = state.lock_mixer().unwrap();
+        mixer.init_test_defaults();
+        let mix = mixer.routing.mixes[0].id.clone();
+        drop(mixer);
+        (state, mix)
+    }
+
+    #[test]
+    fn a_send_drag_touches_only_its_own_gain() {
+        let _cfg = TempConfig::new("matrix-send");
+        let backend = Arc::new(MockBackend::default());
+        let (state, mix) = setup(&backend);
+        let cell = |enabled, send_percent| RouteCell {
+            enabled,
+            send_percent,
+            muted: false,
+        };
+        set_route_cell_on(&state, "sink_game", &mix, cell(true, 70)).unwrap();
+        let before = backend.calls().len();
+        set_route_cell_on(&state, "sink_game", &mix, cell(true, 60)).unwrap();
+        assert_eq!(
+            backend.calls()[before..],
+            [Call::SetGain(mix.clone(), "sink_game".into(), 60)]
+        );
+        // Adding or removing a route still pushes the whole mix.
+        set_route_cell_on(&state, "sink_game", &mix, cell(false, 60)).unwrap();
+        assert!(backend.calls()[before + 1..].contains(&Call::SetMembers(mix.clone())));
+        // A send that is off changes nothing audible.
+        let before = backend.calls().len();
+        set_route_cell_on(&state, "sink_game", &mix, cell(false, 20)).unwrap();
+        assert_eq!(backend.calls().len(), before);
+    }
+
+    #[test]
+    fn a_channel_without_saved_eq_is_restored_flat() {
+        let _cfg = TempConfig::new("matrix-eq");
+        let backend = Arc::new(MockBackend::default());
+        let (state, _) = setup(&backend);
+        let mut eq = ChannelEq::default();
+        eq.set(
+            "sink_game",
+            crate::audio::types::EqConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let (model, prefs) = {
+            let mixer = state.lock_mixer().unwrap();
+            (mixer.routing.clone(), mixer.prefs.clone())
+        };
+        crate::commands::graph::bring_up(&state, &model, &eq, &prefs).unwrap();
+        crate::commands::graph::bring_up(&state, &model, &ChannelEq::default(), &prefs).unwrap();
+        let game: Vec<_> = backend
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, Call::SetEq(id, _) if id == "sink_game"))
+            .collect();
+        assert_eq!(
+            game,
+            [
+                Call::SetEq("sink_game".into(), true),
+                Call::SetEq("sink_game".into(), false)
+            ]
+        );
+    }
+
+    #[test]
+    fn fx_edits_reach_the_active_profile() {
+        let _cfg = TempConfig::new("matrix-fx");
+        let (state, _) = setup(&Arc::new(MockBackend::default()));
+        state.lock_mixer().unwrap().active_profile = Some("Calls".into());
+        let fx = FxChain {
+            gate_enabled: true,
+            ..Default::default()
+        };
+        set_input_fx_on(&state, "sink_game".into(), fx).unwrap();
+        let saved = profiles::load("Calls").unwrap();
+        assert!(saved.routing.input("sink_game").unwrap().fx.gate_enabled);
+    }
+
+    #[test]
+    fn removing_the_soloed_input_brings_the_others_back() {
+        let _cfg = TempConfig::new("matrix-solo");
+        let (state, _) = setup(&Arc::new(MockBackend::default()));
+        toggle_solo_on(&state, "sink_game").unwrap();
+        crate::commands::channels::remove_channel_on(&state, "sink_game".into()).unwrap();
+        let mixer = state.lock_mixer().unwrap();
+        assert!(mixer.routing.solo.is_none());
+        assert!(mixer.routing.inputs.iter().all(|input| !input.muted));
+    }
+
+    #[test]
+    fn a_failed_mix_is_reported_until_a_retry_works() {
+        let _cfg = TempConfig::new("matrix-issue");
+        let backend = Arc::new(MockBackend::default());
+        let (state, mix) = setup(&backend);
+        backend.fail_outputs.store(true, Ordering::Relaxed);
+        assert!(crate::commands::graph::retry_mix(&state, &mix).is_err());
+        assert!(crate::state::lock(&state.mix_issues)[&mix].contains("outputs"));
+        backend.fail_outputs.store(false, Ordering::Relaxed);
+        crate::commands::graph::retry_mix(&state, &mix).unwrap();
+        assert!(crate::state::lock(&state.mix_issues).is_empty());
+    }
+
+    #[test]
+    fn only_one_slow_job_runs_at_a_time() {
+        let _cfg = TempConfig::new("matrix-job");
+        let (state, _) = setup(&Arc::new(MockBackend::default()));
+        let job = state.begin_job("downloading the update").unwrap();
+        assert!(state.begin_job("resetting the audio engine").is_err());
+        drop(job);
+        assert!(state.begin_job("resetting the audio engine").is_ok());
+    }
 }

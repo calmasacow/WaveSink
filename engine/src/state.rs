@@ -1,7 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crate::audio::backend::AudioBackend;
+use crate::audio::types::AppStream;
 use crate::mixer::state::MixerState;
 
 /// Application state shared across commands and the tray.
@@ -21,6 +23,51 @@ pub struct AppState {
     pub icon_cache: Mutex<HashMap<String, crate::audio::icons::IconFacts>>,
     /// The same for history rows, which the UI lists every tick.
     pub history_cache: Mutex<HashMap<String, crate::commands::apps::HistoryFacts>>,
+    /// The enforcer's latest stream inventory, shared with the UI.
+    pub inventory: Mutex<Inventory>,
+    /// What systemd said last; routine snapshots never ask it again.
+    pub system: Mutex<Option<SystemFacts>>,
+    /// The update or reset running now, and its phase.
+    pub job: Mutex<Option<&'static str>>,
+    /// Mixes that could not be set up, by id.
+    pub mix_issues: Mutex<BTreeMap<String, String>>,
+    /// The profile a device connection loaded, and that device.
+    pub auto_switched: Mutex<Option<(String, String)>>,
+}
+
+#[derive(Default)]
+pub struct Inventory {
+    /// Bumped on every invalidation, so a scan that began before an edit
+    /// cannot publish what it saw.
+    pub generation: u64,
+    pub streams: Option<(Instant, Vec<AppStream>)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemFacts {
+    pub reset_command: String,
+    /// `None` when systemd could not be asked.
+    pub autostart: Option<bool>,
+}
+
+/// Holds the job slot for one update or reset.
+pub struct JobGuard<'a>(&'a AppState);
+
+impl JobGuard<'_> {
+    pub fn phase(&self, phase: &'static str) {
+        *lock(&self.0.job) = Some(phase);
+    }
+}
+
+impl Drop for JobGuard<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.job) = None;
+    }
+}
+
+/// A poisoned lock still holds usable state.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl AppState {
@@ -37,6 +84,22 @@ impl AppState {
         self.bus_rebuild
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Claim the one job slot: an update and a reset must never overlap.
+    pub fn begin_job(&self, phase: &'static str) -> Result<JobGuard<'_>, String> {
+        let mut job = lock(&self.job);
+        if let Some(running) = *job {
+            return Err(format!("WaveSink is already busy: {running}"));
+        }
+        *job = Some(phase);
+        Ok(JobGuard(self))
+    }
+
+    pub fn invalidate_streams(&self) {
+        let mut inventory = lock(&self.inventory);
+        inventory.generation += 1;
+        inventory.streams = None;
     }
 
     pub fn new(backend: Arc<dyn AudioBackend>) -> Self {
@@ -90,6 +153,11 @@ impl AppState {
             identity_cache: Mutex::new(HashMap::new()),
             icon_cache: Mutex::new(HashMap::new()),
             history_cache: Mutex::new(HashMap::new()),
+            inventory: Default::default(),
+            system: Default::default(),
+            job: Default::default(),
+            mix_issues: Default::default(),
+            auto_switched: Default::default(),
         }
     }
 

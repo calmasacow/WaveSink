@@ -2,6 +2,7 @@
 //! release build. Recording calls (and their order) is what the routing
 //! races turned on.
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use crate::audio::backend::AudioBackend;
@@ -16,6 +17,9 @@ pub enum Call {
     ListStreams,
     DestroyBus(String),
     CreateBus(String),
+    SetEq(String, bool),
+    SetMembers(String),
+    SetGain(String, String, u8),
     Other(&'static str),
 }
 
@@ -31,6 +35,9 @@ pub struct MockBackend {
     calls: Mutex<Vec<Call>>,
     on_move: Mutex<Option<MoveHook>>,
     on_bus: Mutex<Option<BusHook>>,
+    /// Moves that fail before one succeeds.
+    pub failing_moves: AtomicU32,
+    pub fail_outputs: AtomicBool,
 }
 
 impl MockBackend {
@@ -91,6 +98,10 @@ impl MockBackend {
         }
     }
 
+    pub fn replace_streams(&self, streams: Vec<AppStream>) {
+        *self.streams.lock().expect("streams") = streams;
+    }
+
     fn record(&self, call: Call) {
         self.calls.lock().expect("calls").push(call);
     }
@@ -135,6 +146,14 @@ impl AudioBackend for MockBackend {
         if let Some(f) = self.on_move.lock().expect("on_move").as_ref() {
             f(stream_index, sink_name);
         }
+        let failing = |n: u32| n.checked_sub(1);
+        if self
+            .failing_moves
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, failing)
+            .is_ok()
+        {
+            return Err(SinkError::UnknownSink(sink_name.into()));
+        }
         // Reflect the move, so a later listing agrees with what happened.
         for s in self.streams.lock().expect("streams").iter_mut() {
             if s.index == stream_index {
@@ -173,7 +192,8 @@ impl AudioBackend for MockBackend {
         Ok(())
     }
 
-    fn set_channel_eq(&self, _sink_name: &str, _config: &EqConfig) -> Result<(), SinkError> {
+    fn set_channel_eq(&self, sink_name: &str, config: &EqConfig) -> Result<(), SinkError> {
+        self.record(Call::SetEq(sink_name.into(), config.enabled));
         Ok(())
     }
 
@@ -187,7 +207,8 @@ impl AudioBackend for MockBackend {
         Ok(())
     }
 
-    fn set_bus_members(&self, _name: &str, _channels: &[String]) -> Result<(), SinkError> {
+    fn set_bus_members(&self, name: &str, _channels: &[String]) -> Result<(), SinkError> {
+        self.record(Call::SetMembers(name.into()));
         Ok(())
     }
 
@@ -207,10 +228,11 @@ impl AudioBackend for MockBackend {
 
     fn set_bus_member_gain(
         &self,
-        _bus_name: &str,
-        _member: &str,
-        _percent: u8,
+        bus_name: &str,
+        member: &str,
+        percent: u8,
     ) -> Result<(), SinkError> {
+        self.record(Call::SetGain(bus_name.into(), member.into(), percent));
         Ok(())
     }
 
@@ -219,6 +241,9 @@ impl AudioBackend for MockBackend {
         _name: &str,
         _outputs: &[crate::routing_model::OutputBinding],
     ) -> Result<(), SinkError> {
+        if self.fail_outputs.load(Ordering::Relaxed) {
+            return Err(SinkError::Config("output refused".into()));
+        }
         Ok(())
     }
 

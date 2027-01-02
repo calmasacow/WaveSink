@@ -10,7 +10,7 @@ use crate::host::{runtime, Host};
 use serde::Serialize;
 
 use crate::persistence::autostart::UNIT_NAME;
-use crate::state::AppState;
+use crate::state::{lock, AppState, SystemFacts};
 
 /// The user units a stock PipeWire session runs, in restart order.
 const PIPEWIRE_UNITS: [&str; 4] = [
@@ -81,12 +81,20 @@ fn detect_with(has_binary: impl Fn(&str) -> bool, unit_loaded: impl Fn(&str) -> 
     format!("systemctl --user restart {}", units.join(" "))
 }
 
-pub fn detect_command() -> String {
-    detect_with(on_path, unit_loaded)
+/// What systemd reports, asked once and then only when `refresh` says so.
+pub fn system_facts(state: &AppState, refresh: bool) -> SystemFacts {
+    // Held while probing, so two callers never run the probes twice.
+    let mut facts = lock(&state.system);
+    if refresh || facts.is_none() {
+        *facts = Some(SystemFacts {
+            reset_command: detect_with(on_path, unit_loaded),
+            autostart: crate::persistence::autostart::status(),
+        });
+    }
+    facts.clone().expect("just filled")
 }
 
-pub fn resolve(custom: Option<&str>) -> EngineReset {
-    let detected = detect_command();
+pub fn resolve(detected: String, custom: Option<&str>) -> EngineReset {
     match custom.map(str::trim).filter(|c| !c.is_empty()) {
         Some(command) => EngineReset {
             command: command.to_owned(),
@@ -110,7 +118,7 @@ pub fn managed_by_unit() -> bool {
 pub fn set_engine_reset_command_on(
     state: &AppState,
     command: Option<String>,
-) -> Result<EngineReset, String> {
+) -> Result<(), String> {
     let command = command
         .map(|c| c.trim().to_owned())
         .filter(|c| !c.is_empty());
@@ -119,18 +127,21 @@ pub fn set_engine_reset_command_on(
         mixer.prefs.pipewire_reset_command = command;
         mixer.prefs.clone()
     };
-    prefs.save().map_err(|e| e.to_string())?;
-    Ok(resolve(prefs.pipewire_reset_command.as_deref()))
+    prefs.save().map_err(|e| e.to_string())
 }
 
-pub async fn reset_audio_engine_on(app: &Host) -> Result<(), String> {
-    let custom = app
-        .state()
-        .lock_mixer()?
-        .prefs
-        .pipewire_reset_command
-        .clone();
-    let command = resolve(custom.as_deref()).command;
+/// Run the reset the user confirmed. `confirmed` is the command their dialog
+/// showed; anything else must be shown and confirmed first.
+pub async fn reset_audio_engine_on(app: &Host, confirmed: Option<String>) -> Result<(), String> {
+    let state = app.state();
+    let _job = state.begin_job("resetting the audio engine")?;
+    let custom = state.lock_mixer()?.prefs.pipewire_reset_command.clone();
+    let command = resolve(system_facts(state, false).reset_command, custom.as_deref()).command;
+    if confirmed.is_some_and(|shown| shown != command) {
+        return Err(format!(
+            "The reset command changed to \"{command}\". Review it and try again."
+        ));
+    }
     let out = runtime::spawn_blocking(move || Command::new("sh").args(["-c", &command]).output())
         .await
         .map_err(|e| e.to_string())?

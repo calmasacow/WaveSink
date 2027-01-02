@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::dialog_button;
 use crate::{
-    WaveSink,
+    Job, JobState, Saving, WaveSink,
     audio::{AudioApp, Binding, Desktop, Input, Mix},
     ui::*,
 };
@@ -83,6 +83,61 @@ pub enum Dialog {
 }
 
 impl Dialog {
+    /// Confirms something that cannot be taken back, so Cancel has focus.
+    fn destroys(&self) -> bool {
+        matches!(
+            self,
+            Self::ResetEngine
+                | Self::ResetApp
+                | Self::RestorePanel { .. }
+                | Self::DeleteProfile(_)
+                | Self::Remove { .. }
+        )
+    }
+
+    /// Has a text field.
+    fn named(&self) -> bool {
+        matches!(
+            self,
+            Self::Hotkey { .. }
+                | Self::NewProfile
+                | Self::NewMix
+                | Self::Input { .. }
+                | Self::Mix { .. }
+                | Self::AppOptions(_)
+        )
+    }
+
+    /// What has to be fixed before `name` can be saved.
+    fn problem(&self, name: &str) -> Option<&'static str> {
+        match self {
+            Self::NewMix | Self::Mix { .. } | Self::Input { .. } | Self::NewProfile
+                if name.is_empty() =>
+            {
+                Some("Enter a name.")
+            }
+            Self::NewMix | Self::Mix { .. } | Self::Input { .. } if name.len() > 24 => {
+                Some("That name is too long. Use up to 24 characters.")
+            }
+            Self::NewProfile if name.len() > 64 => {
+                Some("That name is too long. Use up to 64 characters.")
+            }
+            Self::NewProfile
+                if !name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')) =>
+            {
+                Some("Use only letters, digits, spaces, - and _ in a profile name.")
+            }
+            Self::Input {
+                hardware: true,
+                source: None,
+                ..
+            } => Some("Select a hardware source."),
+            _ => None,
+        }
+    }
+
     pub fn new_input() -> Self {
         Self::Input {
             id: None,
@@ -177,24 +232,34 @@ impl WaveSink {
             .detach();
         }
         let input = matches!(model, Dialog::Input { .. });
+        let strip = input || matches!(model, Dialog::NewMix | Dialog::Mix { .. });
         let field = cx.new(|cx| {
             let field = TextInput::new(window, cx).label("Name").placeholder("Name");
-            if input { field.max_len(24) } else { field }
+            if strip { field.max_len(24) } else { field }
         });
         field.update(cx, |field, cx| field.set_text(value, cx));
-        if input {
-            cx.subscribe(&field, |_, _, event: &InputEvent, cx| {
-                if *event == InputEvent::Changed {
-                    cx.notify();
-                }
-            })
-            .detach();
-        }
-        if matches!(model, Dialog::Processing { .. }) {
-            self.focus.focus(window, cx);
-        } else {
+        cx.subscribe_in(&field, window, |app, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Changed => app.notice = None,
+                InputEvent::Submit => app.apply_dialog(window, cx),
+                _ => return,
+            }
+            cx.notify();
+        })
+        .detach();
+        if model.destroys() {
+            self.cancel_focus.focus(window, cx);
+        } else if model.named() {
             field.focus_handle(cx).focus(window, cx);
+        } else {
+            self.dialog_focus.focus(window, cx);
         }
+        self.notice = None;
+        self.saving = None;
+        // A finished job has been read by now.
+        self.job.take_if(|job| !job.busy());
+        // The screen behind may not have been keeping devices fresh.
+        self.refresh();
         self.input_editor = None;
         self.elgato_phantom = None;
         if let Dialog::Input {
@@ -230,6 +295,9 @@ impl WaveSink {
         } else {
             self.dialog = None;
             self.field = None;
+            // Edits already sent still land; a failure now shows on top.
+            self.saving = None;
+            self.notice = None;
         }
         self.elgato_phantom = None;
         cx.notify();
@@ -272,45 +340,68 @@ impl WaveSink {
         }
     }
 
-    fn apply_dialog(&mut self, cx: &mut Context<Self>) {
+    fn apply_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let value = self
             .field
             .as_ref()
             .map(|field| field.read(cx).text().trim())
             .unwrap_or("")
             .to_owned();
-        let Some(dialog) = self.dialog.clone() else {
+        // A second press must not send the edits twice.
+        let Some(dialog) = self.dialog.clone().filter(|_| self.saving.is_none()) else {
             return;
         };
+        if let Some(problem) = dialog.problem(&value) {
+            self.notice = Some(problem.into());
+            if let Some(field) = &self.field {
+                field.focus_handle(cx).focus(window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        // After a partial save, what failed is sent again even if the engine
+        // now reports the value asked for.
+        let retrying = self.notice.take().is_some();
+        let mut steps = Vec::new();
         match dialog {
-            Dialog::ResetEngine => self.edit("reset_engine", json!({})),
-            Dialog::ResetApp => self.edit("reset_app", json!({})),
+            Dialog::ResetEngine => {
+                // The engine refuses if this is no longer its command.
+                let command = self.desktop.engine_reset["command"].clone();
+                self.start_job("reset_engine", json!({"command":command}));
+            }
+            Dialog::ResetApp => self.start_job("reset_app", json!({})),
             Dialog::RestorePanel { confirm: false } => {
                 self.dialog = Some(Dialog::RestorePanel { confirm: true });
-                cx.notify();
-                return;
+                self.cancel_focus.focus(window, cx);
             }
             Dialog::RestorePanel { confirm: true } => {
-                self.edit("set_panel", json!({"enabled":false}))
+                steps.push((self.edit("set_panel", json!({"enabled":false})), "panel"));
             }
             Dialog::Hotkey { id, .. } => {
-                self.edit("set_hotkey", json!({"id":id,"trigger":value}));
+                let sent = self.edit("set_hotkey", json!({"id":id,"trigger":value}));
+                steps.push((sent, "shortcut"));
                 self.edit("get_hotkeys", json!({}));
             }
-            Dialog::NewProfile if !value.is_empty() => {
-                self.edit("create_profile", json!({"name":value}))
+            Dialog::NewProfile => {
+                steps.push((
+                    self.edit("create_profile", json!({"name":value})),
+                    "profile",
+                ));
             }
-            Dialog::DeleteProfile(name) => self.edit("delete_profile", json!({"name":name})),
-            Dialog::NewMix if !value.is_empty() => self.edit("add_mix", json!({"label":value})),
+            Dialog::DeleteProfile(name) => {
+                let sent = self.edit("delete_profile", json!({"name":name}));
+                steps.push((sent, "change"));
+            }
+            Dialog::NewMix => steps.push((self.edit("add_mix", json!({"label":value})), "mix")),
             Dialog::Input {
                 id,
                 hardware,
                 source,
                 icon,
                 color,
-            } if !value.is_empty() && (!hardware || source.is_some()) => {
+            } => {
                 let source = source.filter(|_| hardware);
-                self.edit(
+                let sent = self.edit(
                     if id.is_some() {
                         "edit_input"
                     } else {
@@ -318,37 +409,122 @@ impl WaveSink {
                     },
                     json!({"id":id,"label":value,"source":source,"icon":icon,"color":color}),
                 );
+                steps.push((sent, "input"));
             }
             Dialog::Mix {
                 id,
                 icon,
                 color,
                 outputs,
-            } if !value.is_empty() => {
-                if self
-                    .desktop
-                    .mixer
-                    .mixes
-                    .iter()
-                    .any(|mix| mix.id == id && mix.label != value)
-                {
-                    self.edit("rename_mix", json!({"id":id,"label":value}));
+            } => {
+                let saved = self.desktop.mixer.mixes.iter().find(|mix| mix.id == id);
+                // Renaming rebuilds the mix's node, so only when it changed.
+                let rename = saved.is_some_and(|mix| mix.label != value);
+                let redraw = saved.is_none_or(|mix| {
+                    mix.icon.as_deref() != Some(&icon) || mix.icon_color.as_deref() != Some(&color)
+                });
+                let routes = self.desktop.routing.mixes.iter().find(|mix| mix.id == id);
+                let rewire = retrying
+                    || self.desktop.mix_issues.contains_key(&id)
+                    || routes.is_none_or(|mix| mix.output_bindings != outputs);
+                if rename {
+                    let sent = self.edit("rename_mix", json!({"id":id,"label":value}));
+                    steps.push((sent, "name"));
                 }
-                self.edit("edit_mix_icon", json!({"id":id,"icon":icon,"color":color}));
-                self.edit("set_mix_outputs", json!({"id":id,"outputs":outputs}));
+                if redraw {
+                    let params = json!({"id":id,"icon":icon,"color":color});
+                    steps.push((self.edit("edit_mix_icon", params), "icon"));
+                }
+                if rewire {
+                    let sent = self.edit("set_mix_outputs", json!({"id":id,"outputs":outputs}));
+                    steps.push((sent, "outputs"));
+                }
+                if steps.is_empty() {
+                    self.dialog = None;
+                }
             }
-            Dialog::AppOptions(app) => self.edit(
-                "rename_app",
-                json!({"prop":app.match_prop,"value":app.match_value,"alias":value}),
-            ),
-            Dialog::Remove { id, hardware, mix } => self.edit(
-                if mix { "remove_mix" } else { "remove_input" },
-                json!({"id":id,"hardware":hardware}),
-            ),
+            Dialog::AppOptions(app) => {
+                let sent = self.edit(
+                    "rename_app",
+                    json!({"prop":app.match_prop,"value":app.match_value,"alias":value}),
+                );
+                steps.push((sent, "name"));
+            }
+            Dialog::Remove { id, hardware, mix } => {
+                let sent = self.edit(
+                    if mix { "remove_mix" } else { "remove_input" },
+                    json!({"id":id,"hardware":hardware}),
+                );
+                steps.push((sent, "change"));
+            }
             _ => return,
         }
-        self.dialog = None;
+        if !steps.is_empty() {
+            self.saving = Some(Saving {
+                steps,
+                failed: Vec::new(),
+            });
+        }
         cx.notify();
+    }
+
+    fn connect_button(&self, key: &str, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let key = key.to_owned();
+        let pending = self.connecting.as_ref() == Some(&key);
+        text_button(
+            format!("connect:{key}"),
+            if pending {
+                "Connecting…"
+            } else {
+                "Connect Audio"
+            },
+        )
+        .flex_shrink_0()
+        .on_click(cx.listener(move |app, _, _, cx| {
+            if app.connecting.is_some() {
+                return;
+            }
+            app.connecting = Some(key.clone());
+            app.bluetooth_error = None;
+            let key = key.clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { crate::bluetooth::connect(&key) });
+            cx.spawn(async move |weak, cx| {
+                let result = task.await;
+                let _ = weak.update(cx, |app, cx| {
+                    app.connecting = None;
+                    app.bluetooth_error = result.err();
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+        }))
+    }
+
+    /// Where a job stands, for the dialog that started it.
+    fn job_status(&self, job: &Job) -> Div {
+        match &job.state {
+            JobState::Running | JobState::Restarting => div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(label(self.job_phase(job), 13., FG))
+                .child(label(
+                    "This goes on if you close the dialog. The title bar shows when it is done.",
+                    12.,
+                    MUTED,
+                )),
+            JobState::Done(message) => label(message.clone(), 13., ONLINE),
+            JobState::Failed(error) => label(error.clone(), 13., DANGER),
+        }
+    }
+
+    fn job_of(&self, actions: &[&str]) -> Option<&Job> {
+        self.job
+            .as_ref()
+            .filter(|job| actions.contains(&job.action))
     }
 
     pub fn dialog(
@@ -445,6 +621,18 @@ impl WaveSink {
                 | Dialog::Update
                 | Dialog::Processing { .. }
         );
+        let destroys = model.destroys();
+        let job = match &model {
+            Dialog::Update => self.job_of(&["install_update", "launch_update"]),
+            Dialog::ResetEngine => self.job_of(&["reset_engine"]),
+            Dialog::ResetApp => self.job_of(&["reset_app"]),
+            _ => None,
+        };
+        // Another slow action is running, or this one is.
+        let occupied = self.job.as_ref().is_some_and(Job::busy);
+        let finished = job.is_some_and(|job| matches!(job.state, JobState::Done(_)));
+        let blocked = occupied && matches!(model, Dialog::ResetEngine | Dialog::ResetApp);
+        let status = job.map(|job| self.job_status(job));
         let mut content = div().flex().flex_col().gap_3();
         match model {
             Dialog::Tutorial { step } => {
@@ -564,9 +752,10 @@ impl WaveSink {
                             Ok(action) => {
                                 content = content.child(
                                     dialog_button("install-update", "Install update", true)
+                                        .loading(occupied)
+                                        .disabled(finished)
                                         .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.edit(action, json!({"tag":tag}));
-                                            app.dialog = None;
+                                            app.start_job(action, json!({"tag":tag}));
                                             cx.notify();
                                         })),
                                 );
@@ -596,11 +785,7 @@ impl WaveSink {
                     content = content.child(
                         dialog_button("check-update", "Check again", false).on_click(cx.listener(
                             |app, _, _, cx| {
-                                app.edit("check_update", json!({}));
-                                if app.error.is_none() {
-                                    app.replies
-                                        .insert("check_update".into(), json!({"checking": true}));
-                                }
+                                app.check_update();
                                 cx.notify();
                             },
                         )),
@@ -653,7 +838,13 @@ impl WaveSink {
                 content = content.child(label(format!("Delete \"{name}\"?"), 13., SECONDARY));
             }
             Dialog::ProfileTrigger(name) => {
-                content = content.child(label(name.clone(), 12., MUTED));
+                content = content
+                    .child(label(name.clone(), 12., MUTED))
+                    .child(label(
+                        "Happens whenever the device connects, even with this window closed. The profile's routes and microphone settings apply at once. If several profiles match, the first by name loads.",
+                        12.,
+                        SECONDARY,
+                    ));
                 let active = self
                     .desktop
                     .profiles
@@ -863,84 +1054,111 @@ impl WaveSink {
                     )
                     .child(icon_picker(&mark, &tint_name, IconPicker::Mix, cx))
                     .child(label("HARDWARE OUTPUTS", 11., MUTED));
-                let list = std::iter::once(("@default", "System default")).chain(
+                let system = self.desktop.outputs.iter().find(|device| device.is_default);
+                let system = system.map_or("System default".into(), |device| {
+                    format!("System default · {}", device.description)
+                });
+                let list = std::iter::once(("@default", system.as_str())).chain(
                     self.desktop
                         .outputs
                         .iter()
                         .map(|device| (device.name.as_str(), device.description.as_str())),
                 );
+                // Two monitors of one model differ only in their port.
+                let twins = |title: &str| {
+                    let outputs = &self.desktop.outputs;
+                    outputs.iter().filter(|o| o.description == title).count() > 1
+                };
                 for (name, title) in list {
                     let enabled = outputs
                         .iter()
                         .any(|output| output.device == name && output.enabled);
-                    let device = name.to_owned();
-                    content = content.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                label(title.to_owned(), 12., FG)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden(),
+                    content = content.child(output_row(
+                        title,
+                        twins(title).then(|| label(name.to_owned(), 11., MUTED)),
+                        toggle_output(name.to_owned(), title, enabled, cx),
+                    ));
+                }
+                // Saved outputs that are not connected stay editable.
+                let mut offline = Vec::new();
+                for binding in outputs.iter().filter(|binding| {
+                    binding.device != "@default"
+                        && !self
+                            .desktop
+                            .outputs
+                            .iter()
+                            .any(|o| o.name == binding.device)
+                }) {
+                    let paired = self
+                        .paired
+                        .iter()
+                        .find(|(key, _)| binding.device.starts_with(*key));
+                    offline.extend(paired.map(|(key, _)| key));
+                    let title = paired
+                        .map(|(_, alias)| alias)
+                        .or(binding.display.as_ref())
+                        .unwrap_or(&binding.device);
+                    let note = if title == &binding.device {
+                        "Disconnected".to_owned()
+                    } else {
+                        format!("Disconnected · {}", binding.device)
+                    };
+                    let device = binding.device.clone();
+                    let controls = div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_2()
+                        .children(paired.map(|(key, _)| self.connect_button(key, cx)))
+                        .child(toggle_output(device.clone(), title, binding.enabled, cx))
+                        .child(
+                            icon_button(
+                                format!("forget:{device}"),
+                                IconName::X,
+                                format!("Remove {title} from this mix"),
+                                22.,
+                                MUTED,
                             )
-                            .child(toggle_output(device, enabled, cx)),
-                    );
+                            .on_click(cx.listener(
+                                move |app, _, _, cx| {
+                                    if let Some(Dialog::Mix { outputs, .. }) = &mut app.dialog {
+                                        outputs.retain(|output| output.device != device);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    content =
+                        content.child(output_row(title, Some(label(note, 11., WARNING)), controls));
                 }
                 for (key, alias) in &self.paired {
-                    if self.desktop.outputs.iter().any(|d| d.name.starts_with(key)) {
+                    let connected = self.desktop.outputs.iter().any(|d| d.name.starts_with(key));
+                    if connected || offline.contains(&key) {
                         continue;
                     }
-                    let key = key.clone();
-                    let pending = self.connecting.as_ref() == Some(&key);
+                    content = content.child(output_row(
+                        alias,
+                        Some(label("Audio disconnected", 11., MUTED)),
+                        self.connect_button(key, cx),
+                    ));
+                }
+                if let Some(issue) = self.desktop.mix_issues.get(&id) {
+                    let retry = id.clone();
                     content = content.child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
+                                label(format!("This mix is not complete: {issue}"), 12., DANGER)
                                     .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(label(alias.clone(), 12., FG))
-                                    .child(label("Audio disconnected", 11., MUTED)),
+                                    .min_w_0(),
                             )
-                            .child(
-                                text_button(
-                                    format!("connect:{key}"),
-                                    if pending {
-                                        "Connecting…"
-                                    } else {
-                                        "Connect Audio"
-                                    },
-                                )
-                                .flex_shrink_0()
-                                .on_click(cx.listener(
-                                    move |app, _, _, cx| {
-                                        if app.connecting.is_some() {
-                                            return;
-                                        }
-                                        app.connecting = Some(key.clone());
-                                        app.bluetooth_error = None;
-                                        let key = key.clone();
-                                        let task = cx
-                                            .background_executor()
-                                            .spawn(async move { crate::bluetooth::connect(&key) });
-                                        cx.spawn(async move |weak, cx| {
-                                            let result = task.await;
-                                            let _ = weak.update(cx, |app, cx| {
-                                                app.connecting = None;
-                                                app.bluetooth_error = result.err();
-                                                cx.notify();
-                                            });
-                                        })
-                                        .detach();
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
+                            .child(text_button("retry-mix", "Retry").on_click(cx.listener(
+                                move |app, _, _, _| {
+                                    app.edit("retry_mix", json!({"id":retry}));
+                                },
+                            ))),
                     );
                 }
                 if let Some(error) = &self.bluetooth_error {
@@ -976,7 +1194,11 @@ impl WaveSink {
                 ));
             }
         }
-        div()
+        let saving = self.saving.is_some();
+        let notice = self.notice.clone().map(|notice| label(notice, 12., DANGER));
+        ely_gpui_component::primitives::FocusScope::new(&self.dialog_focus)
+            .trap()
+            .node("dialog", gpui::Role::Dialog, title.clone(), None)
             .absolute()
             .size_full()
             .flex()
@@ -1042,12 +1264,25 @@ impl WaveSink {
                             .min_h_0()
                             .child(content),
                     )
+                    .children(status)
+                    .children(notice)
                     .when(has_action, |body| {
                         let done = dialog_button("apply-dialog", action, true)
-                            .on_click(cx.listener(|app, _, _, cx| app.apply_dialog(cx)));
-                        let cancel = dialog_button("cancel-dialog", "Cancel", false).on_click(
-                            cx.listener(|app, _, window, cx| app.dismiss_dialog(window, cx)),
-                        );
+                            .loading(saving || blocked)
+                            .disabled(finished)
+                            .on_click(
+                                cx.listener(|app, _, window, cx| app.apply_dialog(window, cx)),
+                            );
+                        let close = if finished || blocked {
+                            "Close"
+                        } else {
+                            "Cancel"
+                        };
+                        let cancel = dialog_button("cancel-dialog", close, false)
+                            .when(destroys, |button| button.focus_handle(&self.cancel_focus))
+                            .on_click(
+                                cx.listener(|app, _, window, cx| app.dismiss_dialog(window, cx)),
+                            );
                         let footer = div().flex().justify_end().gap_2();
                         body.child(if let Some((id, hardware)) = edit_input {
                             footer
@@ -1063,12 +1298,29 @@ impl WaveSink {
     }
 }
 
+fn output_row(title: &str, note: Option<Div>, controls: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .child(label(title.to_owned(), 12., FG))
+                .children(note),
+        )
+        .child(controls)
+}
+
 fn toggle_output(
     device: String,
+    name: &str,
     enabled: bool,
     cx: &Context<WaveSink>,
 ) -> impl IntoElement + use<> {
-    let title = format!("Toggle {device}");
+    let title = format!("{} {name}", if enabled { "Disable" } else { "Enable" });
     button(format!("output:{device}"), title)
         .flex_shrink_0()
         .w(px(35.))
@@ -1211,13 +1463,13 @@ fn remove_button(
             ControlSize::Lg
         })
         .variant(ely_gpui_component::buttons::ButtonVariant::Danger)
-        .on_click(cx.listener(move |app, _, _, cx| {
-            app.dialog = Some(Dialog::Remove {
+        .on_click(cx.listener(move |app, _, window, cx| {
+            let model = Dialog::Remove {
                 id: id.clone(),
                 hardware,
                 mix,
-            });
-            cx.notify();
+            };
+            app.open_dialog(model, "", window, cx);
         }))
 }
 
@@ -1254,4 +1506,22 @@ fn update_dialog_handles_local_and_packaged_installs() {
         update_action(&json!({"can_self_update":true})),
         Ok("install_update")
     );
+}
+
+#[test]
+fn dialogs_say_what_to_fix_before_saving() {
+    let input = |source: Option<&str>| Dialog::Input {
+        id: None,
+        hardware: true,
+        source: source.map(str::to_owned),
+        icon: String::new(),
+        color: String::new(),
+    };
+    assert_eq!(Dialog::NewMix.problem(""), Some("Enter a name."));
+    assert!(Dialog::NewMix.problem(&"x".repeat(25)).is_some());
+    assert!(Dialog::NewMix.problem("Stream").is_none());
+    assert!(Dialog::NewProfile.problem("a/b").is_some());
+    assert!(Dialog::NewProfile.problem("Work_2 -late").is_none());
+    assert!(input(None).problem("Mic").is_some());
+    assert!(input(Some("alsa")).problem("Mic").is_none());
 }

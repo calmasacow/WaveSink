@@ -13,6 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::state::lock;
+
 const LATEST_URL: &str = "https://api.github.com/repos/calmasacow/WaveSink/releases/latest";
 const RELEASES_BASE: &str = "https://github.com/calmasacow/WaveSink/releases";
 /// GitHub rejects API requests without one.
@@ -434,14 +436,19 @@ pub fn launch_update(tag: String) -> Result<(), String> {
 }
 
 pub async fn perform_update_on(app: &crate::host::Host, tag: String) -> Result<(), String> {
-    crate::host::runtime::spawn_blocking(move || self_update(&tag))
-        .await
-        .map_err(|e| e.to_string())??;
+    let job = app.state().begin_job("downloading the update")?;
+    let worker = app.clone();
+    crate::host::runtime::spawn_blocking(move || {
+        self_update(&tag, |phase| *lock(&worker.state().job) = Some(phase))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    job.phase("restarting into the update");
     // The new image is in place; start it.
     crate::commands::engine::relaunch(app)
 }
 
-fn self_update(tag: &str) -> Result<(), String> {
+fn self_update(tag: &str, phase: impl Fn(&'static str)) -> Result<(), String> {
     if !valid_tag(tag) {
         return Err(format!("refusing to install unexpected tag: {tag}"));
     }
@@ -465,6 +472,7 @@ fn self_update(tag: &str) -> Result<(), String> {
     };
 
     download(&format!("{base}/{asset}"), &staged).map_err(cleanup)?;
+    phase("verifying the update");
     let sums = fetch_text(&format!("{base}/SHA256SUMS")).map_err(cleanup)?;
     let expected = sums
         .lines()

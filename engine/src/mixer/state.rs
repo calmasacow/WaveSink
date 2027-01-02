@@ -1,4 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+use std::time::{Duration, Instant};
 
 use crate::audio::types::AppStream;
 use crate::persistence::aliases::Aliases;
@@ -34,6 +36,25 @@ pub struct MixerState {
     /// Streams already auto-routed once, by `object.serial` (node ids
     /// recycle); manual re-routing isn't fought.
     pub auto_routed: HashSet<u64>,
+    /// Auto-routes whose move failed, by `object.serial`.
+    pub failed_routes: HashMap<u64, FailedRoute>,
+}
+
+/// Moves tried for one stream before leaving it to the user. The enforcer
+/// runs every 200 ms and waits twice as long after each failure, so this
+/// covers about six seconds.
+pub const MAX_ROUTE_ATTEMPTS: u32 = 6;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailedRoute {
+    /// The channel the rule asked for.
+    pub target: String,
+    /// Where the stream was. A stream found anywhere else was moved by
+    /// someone, and is left alone.
+    pub seen_on: Option<String>,
+    pub attempts: u32,
+    pub retry_at: Instant,
+    pub error: String,
 }
 
 impl MixerState {
@@ -67,10 +88,30 @@ impl MixerState {
         }
         let mut planned = Vec::new();
         for stream in streams {
-            if !stream.settled || self.auto_routed.contains(&stream.serial) {
+            if !stream.settled {
                 continue;
             }
-            if let Some(target) = self.rule_for(stream) {
+            let rule = self.rule_for(stream);
+            if self.auto_routed.contains(&stream.serial) {
+                if let Some(failed) = self.failed_routes.get(&stream.serial) {
+                    if rule.as_deref() != Some(failed.target.as_str())
+                        || stream.assigned_sink != failed.seen_on
+                    {
+                        // The rule changed or someone moved the stream.
+                        self.failed_routes.remove(&stream.serial);
+                    } else if failed.attempts < MAX_ROUTE_ATTEMPTS
+                        && Instant::now() >= failed.retry_at
+                    {
+                        planned.push((
+                            stream.index,
+                            failed.target.clone(),
+                            stream.app_name.clone(),
+                        ));
+                    }
+                }
+                continue;
+            }
+            if let Some(target) = rule {
                 if stream.assigned_sink.as_deref() != Some(target.as_str()) {
                     planned.push((stream.index, target, stream.app_name.clone()));
                 }
@@ -79,7 +120,30 @@ impl MixerState {
         }
         let live: HashSet<u64> = streams.iter().map(|s| s.serial).collect();
         self.auto_routed.retain(|serial| live.contains(serial));
+        self.failed_routes.retain(|serial, _| live.contains(serial));
         planned
+    }
+
+    /// Remember how an auto-route went, so a failed one is tried again.
+    pub fn note_route(&mut self, stream: &AppStream, target: &str, result: Result<(), String>) {
+        let Err(error) = result else {
+            self.failed_routes.remove(&stream.serial);
+            return;
+        };
+        let attempts = self
+            .failed_routes
+            .get(&stream.serial)
+            .map_or(1, |failed| failed.attempts + 1);
+        self.failed_routes.insert(
+            stream.serial,
+            FailedRoute {
+                target: target.to_string(),
+                seen_on: stream.assigned_sink.clone(),
+                attempts,
+                retry_at: Instant::now() + Duration::from_millis(200 << (attempts - 1).min(4)),
+                error,
+            },
+        );
     }
 
     /// A process identity's own rule wins; only an identity with no trusted

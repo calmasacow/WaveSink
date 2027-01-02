@@ -7,8 +7,10 @@ use ely_gpui_component::{
 use gpui::{
     App, BorderStyle, Bounds, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
     Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div,
-    fill, point, px, quad, rgb, size, svg, transparent_black,
+    point, px, quad, rgb, size, svg, transparent_black,
 };
+
+use crate::board::{Meter, SharedBoard};
 
 pub const MAIN: u32 = 0x0a0a0b;
 pub const SIDEBAR: u32 = 0x0f0f10;
@@ -252,86 +254,35 @@ pub fn dot_grid() -> impl IntoElement {
     .size_full()
 }
 
+/// A slider whose track, meter and thumb `MeterLayer` paints.
 pub fn fader(
-    id: impl Into<ElementId>,
+    board: &SharedBoard,
+    meter: Meter,
     name: impl Into<SharedString>,
-    gain: u8,
-    peak: f32,
-    pro: bool,
     disabled: bool,
     on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let id = id.into();
-    let opacity = if disabled { 0.1 } else { 1. };
+    let id = ElementId::from(SharedString::from(meter.key.clone()));
+    let key = meter.key.clone();
+    let gain = meter.gain;
+    let (hovered, dragged, painted) = (board.clone(), board.clone(), board.clone());
     div()
         .id((id.clone(), "meter"))
         .relative()
         .min_w_0()
         .h(px(17.))
+        .on_hover(move |_, _, cx| crate::board::redraw(&hovered, cx))
+        // The slider focuses its thumb on a press; keep the window's root
+        // from taking that focus, or the arrow keys would do nothing.
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+            window.prevent_default()
+        })
         .child(
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    let width = bounds.size.width;
-                    let origin = bounds.origin + point(px(0.), px(4.5));
-                    window.paint_quad(rounded_quad(
-                        Bounds::new(origin, size(width, px(8.))),
-                        4.,
-                        tint(BORDER, opacity),
-                    ));
-                    let peak = if pro {
-                        (1. + peak.log10() / 3.).clamp(0., 1.)
-                    } else {
-                        peak.max(0.).sqrt().min(1.)
-                    };
-                    let stops = if pro {
-                        [0.70, 0.80, 0.95]
-                    } else {
-                        [0.40, 0.75, 0.95]
-                    };
-                    let green = color(ONLINE);
-                    let amber = color(WARNING);
-                    let red = color(DANGER);
-                    let meter = gpui::linear_gradient(
-                        90.,
-                        gpui::linear_color_stop(green, stops[0]),
-                        gpui::linear_color_stop(amber, stops[1]),
-                    );
-                    if peak > 0. {
-                        window.paint_quad(quad(
-                            Bounds::new(origin, size(width, px(8.))),
-                            px(4.),
-                            meter,
-                            px(0.),
-                            transparent_black(),
-                            BorderStyle::Solid,
-                        ));
-                        if peak > stops[2] {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    origin + point(width * stops[2], px(0.)),
-                                    size(width * (peak - stops[2]), px(8.)),
-                                ),
-                                red,
-                            ));
-                        }
-                        if peak < 1. {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    origin + point(width * peak, px(0.)),
-                                    size(width * (1. - peak), px(8.)),
-                                ),
-                                color(BORDER),
-                            ));
-                        }
-                    }
-                    let center =
-                        origin + point((width - px(8.)) * (f32::from(gain) / 100.), px(0.));
-                    window.paint_quad(rounded_quad(
-                        Bounds::new(center, size(px(8.), px(8.))),
-                        4.,
-                        tint(FG, opacity),
-                    ));
+                    let mask = window.content_mask().bounds;
+                    painted.borrow_mut().record(meter, bounds, mask);
                 },
             )
             .absolute()
@@ -344,7 +295,10 @@ pub fn fader(
                 Slider::new(id, gain.into())
                     .label(name)
                     .disabled(disabled)
-                    .on_change(on_change),
+                    .on_change(move |value, window, cx| {
+                        crate::board::drag(&dragged, &key, cx);
+                        on_change(value, window, cx);
+                    }),
             ),
         )
 }

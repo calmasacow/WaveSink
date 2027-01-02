@@ -56,6 +56,16 @@ command functions as the UI, then mark the state dirty. A broadcaster pushes the
 subscribers whenever it changes, and the level emitter keeps meters running
 while a subscriber wants them, even with the window in the tray.
 
+`triggers.rs` watches output devices once a second and loads the profile bound
+to one that connects. It ignores devices present at startup and ones that
+return within five seconds.
+
+The window keeps three layers: controls, meters and dialogs. Meters repaint
+alone (`gpui/src/board.rs`). `gpui/src/worker.rs` sends edits in order, drops
+drag steps that a later one replaces, and follows mixer edits with the small
+`get_state` reply. It loads the full `desktop` snapshot after other edits, when
+the layout changes, and every few seconds.
+
 ## Config files
 
 | File | Purpose |
