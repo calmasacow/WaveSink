@@ -509,7 +509,7 @@ dependencies = [
  "num-traits",
  "pastey",
  "rayon",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "v_frame",
  "y4m",
 ]
@@ -1204,7 +1204,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2520,7 +2520,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "log",
  "presser",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "windows 0.62.2",
 ]
 
@@ -2580,7 +2580,7 @@ dependencies = [
  "stacksafe",
  "strum",
  "taffy",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "tiny-skia-path",
  "ttf-parser",
  "unicode-segmentation",
@@ -2627,7 +2627,7 @@ dependencies = [
  "parking_lot",
  "pathfinder_geometry",
  "smallvec",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "zed-font-kit",
 ]
 
@@ -3923,7 +3923,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "ttf-parser",
 ]
 
@@ -4028,7 +4028,7 @@ dependencies = [
  "once_cell",
  "rustc-hash 1.1.0",
  "spirv",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "unicode-ident",
 ]
 
@@ -4041,7 +4041,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "rustc-hash 1.1.0",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
 ]
 
 [[package]]
@@ -5382,7 +5382,7 @@ dependencies = [
  "rand 0.9.5",
  "rand_chacha 0.9.0",
  "simd_helpers",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "v_frame",
  "wasm-bindgen",
 ]
@@ -5489,7 +5489,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
 ]
 
 [[package]]
@@ -6344,7 +6344,7 @@ version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f37a6c354fd28fc9e322ed9bd47e3959576dad28c9d58ea1cf888cce1c7ccb36"
 dependencies = [
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "windows 0.62.2",
  "windows-version",
 ]
@@ -6391,11 +6391,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "57fbff919f794f6ba95147b59dae8081ef492bc1074df2c8b37ce353e448a76c"
 dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl 2.0.31",
 ]
 
 [[package]]
@@ -6411,13 +6411,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "297f3dfdf5dc109245ee931890ac18b1c6f7402c64f9d30f011c9130f85afe1e"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -6518,9 +6519,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokio"
-version = "1.54.1"
+version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "pin-project-lite",
 ]
@@ -7143,7 +7144,7 @@ version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b3a07132775117d6065853d9d1178157b8c90e228de47129d6bce2c7edebedfb"
 dependencies = [
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "windows 0.62.2",
  "windows-core 0.62.2",
 ]
@@ -7209,7 +7210,7 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 1.1.0",
  "smallvec",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
  "wgpu-core-deps-wasm",
@@ -7300,7 +7301,7 @@ dependencies = [
  "renderdoc-sys",
  "smallvec",
  "static_assertions",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "wasm-bindgen",
  "wayland-sys",
  "web-sys",
@@ -7420,7 +7421,7 @@ checksum = "3a4df73e95feddb9ec1a7e9c2ca6323b8c97d5eeeff78d28f1eccdf19c882b24"
 dependencies = [
  "parking_lot",
  "rayon",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "windows 0.61.3",
  "windows-future 0.2.1",
 ]
@@ -7968,7 +7969,7 @@ dependencies = [
  "raw-window-handle",
  "sha2",
  "tao-macros",
- "thiserror 2.0.21",
+ "thiserror 2.0.31",
  "url",
  "webview2-com",
  "windows 0.62.2",
