@@ -35,8 +35,7 @@ routing, levels, and visual identity.
   unrouted - tick the cells you want.
 - **No amplification** - every level tops out at 100% (unchanged audio)
 - **Equalizer** - per-input parametric EQ (up to 10 bands) with a
-  draggable response curve, bundled community presets, and import/export
-  including AutoEq text blocks
+  draggable response curve and bundled community presets
 - **Hardware inputs** - add mics and capture devices to the matrix and route
   each independently to any mix, with optional Audio FX (noise gate,
   compressor, limiter) applied before every mix it feeds
@@ -116,11 +115,11 @@ settings and reopen the mix.
 ## Build
 
 See [GPUI build instructions](gpui/README.md) for the native desktop and engine.
-To build distribution packages with the existing packaging tools:
+To build the deb, rpm and AppImage (needs `dpkg-deb`, `rpmbuild`, `mksquashfs`,
+`patchelf` and `curl`; releases build on Ubuntu 24.04):
 
 ```bash
-npm ci
-packaging/build-native.sh
+packaging/build.sh
 ```
 
 Config lives in `~/.config/wavesink` as plain JSON. Existing `~/.config/sink`
@@ -151,4 +150,3 @@ Bundled Omarchy color palettes are used under the MIT License; see
 - [Fira Code](https://github.com/tonsky/FiraCode) - bundled application font.
 - [PipeWire](https://pipewire.org/) - Linux audio graph foundation.
 - [GPUI](https://www.gpui.rs/) - native desktop interface.
-- [Tauri](https://tauri.app/) - distribution packaging.

@@ -92,7 +92,6 @@ WirePlumber's policy-only profile, with no hardware monitors:
 
 ```sh
 cargo test --lib
-npm test
 python scripts/test-elgato-startup.py
 ```
 

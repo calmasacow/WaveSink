@@ -686,14 +686,10 @@ fn main() {
         .run(move |cx: &mut App| {
             if let Err(error) = ely_gpui_component::init(cx).and_then(|_| {
                 cx.text_system().add_fonts(vec![
-                    Cow::Borrowed(include_bytes!(
-                        "../../src/styles/fonts/FiraCode-Regular.ttf"
-                    )),
-                    Cow::Borrowed(include_bytes!("../../src/styles/fonts/FiraCode-Medium.ttf")),
-                    Cow::Borrowed(include_bytes!(
-                        "../../src/styles/fonts/FiraCode-SemiBold.ttf"
-                    )),
-                    Cow::Borrowed(include_bytes!("../../src/styles/fonts/FiraCode-Bold.ttf")),
+                    Cow::Borrowed(include_bytes!("../../assets/fonts/FiraCode-Regular.ttf")),
+                    Cow::Borrowed(include_bytes!("../../assets/fonts/FiraCode-Medium.ttf")),
+                    Cow::Borrowed(include_bytes!("../../assets/fonts/FiraCode-SemiBold.ttf")),
+                    Cow::Borrowed(include_bytes!("../../assets/fonts/FiraCode-Bold.ttf")),
                 ])
             }) {
                 eprintln!("WaveSink UI initialization failed: {error:#}");

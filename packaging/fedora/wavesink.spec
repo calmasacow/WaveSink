@@ -1,4 +1,6 @@
 %global debug_package %{nil}
+%global __os_install_post %{nil}
+%global _build_id_links none
 
 Name:           wavesink
 Version:        1.5.1
@@ -7,8 +9,8 @@ Summary:        Per-app audio routing and independent mixes for PipeWire
 
 License:        GPL-3.0-only
 URL:            https://github.com/calmasacow/WaveSink
-# Repackaged rather than built from source: a Tauri build needs network for
-# npm/cargo, which a COPR/mock buildroot does not have.
+# Repackaged rather than built from source: the build needs network for
+# cargo, which a COPR/mock buildroot does not have.
 Source0:        https://github.com/calmasacow/WaveSink/releases/download/v%{version}/wavesink_%{version}_amd64.deb
 
 ExclusiveArch:  x86_64
@@ -21,13 +23,14 @@ BuildRequires:  binutils
 BuildRequires:  tar
 BuildRequires:  gzip
 
-# Runtime services and the dlopen'd tray lib (aborts without
-# libayatana-appindicator, a hard dep); linked libs are added automatically.
+# Runtime services and dlopen'd libraries; linked libs are added automatically.
 Requires:       wireplumber
 Requires:       pipewire
 Requires:       pipewire-pulseaudio
 Requires:       hicolor-icon-theme
-Requires:       libayatana-appindicator3.so.1()(64bit)
+Requires:       libvulkan.so.1()(64bit)
+Requires:       libGL.so.1()(64bit)
+Requires:       libEGL.so.1()(64bit)
 
 %description
 WaveSink is a Linux-native audio routing and mixing app built on PipeWire, in the
@@ -36,7 +39,7 @@ Chat, Music, System), add hardware inputs, and route each one independently into
 mixes for listening, streaming and recording.
 
 This package repackages the official prebuilt release, linked against the
-system PipeWire and webkit2gtk - no bundled libraries and no build toolchain.
+system PipeWire - no bundled libraries and no build toolchain.
 
 %prep
 # Source0 is a .deb, not a tarball: create the build dir (-c), skip the default

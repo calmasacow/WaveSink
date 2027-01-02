@@ -14,7 +14,7 @@ import time
 import wave
 from array import array
 
-ENGINE = Path(os.getenv("TEST_ENGINE", Path(__file__).resolve().parents[1] / "target/debug/wavesink-engine"))
+ENGINE = Path(os.getenv("TEST_ENGINE", Path(__file__).resolve().parents[1] / "target/debug/wavesink"))
 LEGACY = os.getenv("TEST_LEGACY")
 
 

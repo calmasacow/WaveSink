@@ -39,11 +39,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 22
-          cache: npm
-
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
           toolchain: "1.100.0"
@@ -51,7 +46,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.9.1
         with:
-          workspaces: .
+          workspaces: |
+            .
+            gpui
           shared-key: wavesink
 
       - name: Install system dependencies
@@ -65,21 +62,17 @@ jobs:
               sudo timeout 600 apt-get install -y -o Acquire::Retries=3 \
               libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libxcb1-dev libvulkan-dev \
               pipewire-bin xvfb mesa-vulkan-drivers \
-              libwebkit2gtk-4.1-dev \
               build-essential \
               curl \
               wget \
               file \
-              libxdo-dev \
-              libssl-dev \
-              libayatana-appindicator3-dev \
-              librsvg2-dev \
               libpipewire-0.3-dev \
               libusb-1.0-0-dev \
               clang \
+              rpm \
+              patchelf \
               squashfs-tools \
               zstd \
-              jq \
               xxd
           }
           apt_try || { sleep 30; apt_try; } || { sleep 120; apt_try; }
@@ -132,27 +125,20 @@ jobs:
         run: |
           set -euo pipefail
           ver="${{ steps.ver.outputs.version }}"
-          jq --arg v "$ver" '.version = $v' src-tauri/tauri.conf.json > /tmp/tauri.conf.json
-          mv /tmp/tauri.conf.json src-tauri/tauri.conf.json
-          npm pkg set version="$ver"
           # Keep the crate version in step so CARGO_PKG_VERSION (crash reports,
           # --version, package metadata) matches the release instead of 0.1.0.
-          sed -i '0,/^version = /{s/^version = .*/version = "'"$ver"'"/}' src-tauri/Cargo.toml
-
-      - run: npm ci
+          sed -i '0,/^version = /{s/^version = .*/version = "'"$ver"'"/}' engine/Cargo.toml
 
       - name: Verify (never publish untested code)
         run: |
-          npm run build
-          npm test
           python3 packaging/omarchy/check.py
           node packaging/omarchy/check-model.cjs
-          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path src-tauri/Cargo.toml
-          cargo test --no-default-features --features native-service --lib
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo test --locked --manifest-path gpui/Cargo.toml
 
       - name: Build bundles
-        run: packaging/build-native.sh
+        run: packaging/build.sh
 
       - name: Verify package identity
         run: |
@@ -170,11 +156,6 @@ jobs:
           test ! -e /tmp/wavesink-deb-root/usr/bin/sink
           test ! -e /tmp/wavesink-deb-root/usr/share/applications/sink.desktop
           test -e /tmp/wavesink-deb-root/usr/share/applications/wavesink.desktop
-
-      - name: Assemble the AppImage we ship
-        run: |
-          packaging/appimage/repack.sh \
-            "$(find target -path '*/release/bundle/appimage/wavesink_*.AppImage' | head -1)"
 
       - name: Verify packaged engine and window
         run: |

@@ -7,14 +7,14 @@ Closing the GPUI window leaves the audio engine running.
 Build both processes:
 
 ```sh
-cargo build --locked --no-default-features --features native-service --bin wavesink-engine
+cargo +1.100.0 build --locked
 cargo +1.100.0 build --locked --manifest-path gpui/Cargo.toml
 ```
 
 Run from your desktop session:
 
 ```sh
-WAVESINK_UI_EXEC="$PWD/gpui/target/debug/wavesink-gpui" target/debug/wavesink-engine
+WAVESINK_UI_EXEC="$PWD/gpui/target/debug/wavesink-gpui" target/debug/wavesink
 ```
 
 Use `--minimized` to start with the tray and no window, or `--headless` to run
@@ -22,7 +22,6 @@ without the tray. You can then open `gpui/target/debug/wavesink-gpui` separately
 Both processes use the existing WaveSink control socket. Set
 `WAVESINK_CONTROL_SOCKET` for an isolated instance.
 
-The native runtime does not require Node.js, Tauri, or WebKitGTK. Release builds use the Tauri CLI for packaging only.
 Run `dbus-run-session -- python3 scripts/test-native-engine.py` after building
 the engine to verify headless startup, routing, CLI forwarding, and meter rates.
 

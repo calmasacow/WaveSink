@@ -1,4 +1,4 @@
-"""Read Omarchy theme palettes into the shape src/themes/omarchy.ts bundles.
+"""Read Omarchy theme palettes into the shape assets/bundled-themes.json bundles.
 
 Two formats exist in the wild: a modern colors.toml with named roles, and
 older themes that only ship terminal colours in alacritty.toml. Both are

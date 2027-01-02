@@ -1,0 +1,9 @@
+[Desktop Entry]
+Categories=AudioVideo;Audio;Mixer;
+Comment=Linux-native audio routing and mixing for PipeWire
+Exec=wavesink
+StartupWMClass=wavesink
+Icon=wavesink
+Name=WaveSink
+Terminal=false
+Type=Application

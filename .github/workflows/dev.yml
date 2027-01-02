@@ -37,8 +37,7 @@ jobs:
           filters: |
             packaging:
               - 'packaging/**'
-              - 'src-tauri/tauri.conf.json'
-              - 'src-tauri/Cargo.toml'
+              - 'engine/Cargo.toml'
               - '.github/workflows/dev.yml'
 
       - name: Pick the distros
@@ -88,19 +87,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 22
-          cache: npm
-
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
-          toolchain: stable
-          components: clippy
+          toolchain: "1.100.0"
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.9.1
         with:
-          workspaces: .
+          workspaces: |
+            .
+            gpui
           # One cache for every job that compiles the same lockfile.
           shared-key: wavesink
 
@@ -114,29 +110,22 @@ jobs:
             sudo timeout 300 apt-get update &&
               sudo timeout 600 apt-get install -y -o Acquire::Retries=3 \
               libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libxcb1-dev libvulkan-dev \
-              libwebkit2gtk-4.1-dev \
-              libxdo-dev \
-              libssl-dev \
-              libayatana-appindicator3-dev \
-              librsvg2-dev \
               libpipewire-0.3-dev \
               libusb-1.0-0-dev \
               clang
           }
           apt_try || { sleep 30; apt_try; } || { sleep 120; apt_try; }
 
-      - run: npm ci
-      - run: npm run format:check
-      - run: npm run lint
-      - run: npm run build
-      - run: npm test
       - run: python3 packaging/omarchy/check.py
       - run: node packaging/omarchy/check-model.cjs
       - run: python3 scripts/install/test-installers.py
       - run: bash -n scripts/install/*.sh
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo fmt --manifest-path gpui/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path gpui/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path gpui/Cargo.toml
 
       # actionlint also shellchecks every `run:` block. Pinned by checksum:
       # it's a Go binary, not a crate, so the install action can't fetch it.
@@ -153,7 +142,6 @@ jobs:
           /tmp/actionlint -color
 
       # Advisories last, so a new one never hides whether the code passed.
-      - run: npm audit --audit-level=high
       - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
         with:
           tool: cargo-audit
@@ -165,18 +153,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 22
-          cache: npm
-
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
-          toolchain: stable
+          toolchain: "1.100.0"
 
       - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.9.1
         with:
-          workspaces: .
+          workspaces: |
+            .
+            gpui
           # One cache for every job that compiles the same lockfile.
           shared-key: wavesink
 
@@ -190,32 +175,21 @@ jobs:
             sudo timeout 300 apt-get update &&
               sudo timeout 600 apt-get install -y -o Acquire::Retries=3 \
               libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libxcb1-dev libvulkan-dev \
-              libwebkit2gtk-4.1-dev \
               build-essential \
               curl \
               wget \
               file \
-              libxdo-dev \
-              libssl-dev \
-              libayatana-appindicator3-dev \
-              librsvg2-dev \
               libpipewire-0.3-dev \
               libusb-1.0-0-dev \
               clang \
-              jq \
+              rpm \
+              patchelf \
               squashfs-tools
           }
           apt_try || { sleep 30; apt_try; } || { sleep 120; apt_try; }
 
-      - run: npm ci
-      - run: packaging/build-native.sh
-
-      # Same script the release uses, so the artifact tested below is the one
-      # users download, not the raw tauri output.
-      - name: Assemble the AppImage we ship
-        run: |
-          packaging/appimage/repack.sh \
-            "$(find target -path '*/release/bundle/appimage/wavesink_*.AppImage' | head -1)"
+      # Same script the release uses, so CI tests what users download.
+      - run: packaging/build.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -282,10 +256,9 @@ jobs:
               # an appimage isn't expected to ship drivers.
               sudo apt-get update
               sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-                xvfb pipewire-bin libxkbcommon-x11-0 mesa-vulkan-drivers libegl1 libgl1 libgles2
-              # PipeWire comes from the system, never the bundle: the release
-              # strips the bundled libpipewire, and tauri-cli 2.12 stopped
-              # shipping it at all. Noble renamed the package for time_t.
+                xvfb patchelf pipewire-bin libxkbcommon-x11-0 mesa-vulkan-drivers libegl1 libgl1 libgles2
+              # PipeWire comes from the system, never the bundle. Noble renamed
+              # the package for time_t.
               sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
                 libpipewire-0.3-0t64 \
                 || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
@@ -354,19 +327,19 @@ jobs:
           set -eu
           app=$(find bundles -name '*.AppImage' | head -1)
           "$app" --appimage-extract > /dev/null
-          # Point the preflight at a soname that cannot exist: the runner needs
-          # real PipeWire for the launch test above, and hiding a system
-          # library from the loader is more trouble than it is worth.
+          # Ask for a soname that cannot exist: the runner needs real PipeWire
+          # for the launch test above.
+          patchelf --replace-needed libpipewire-0.3.so.0 libpipewire-0.3.so.999 \
+            squashfs-root/usr/bin/wavesink
           set +e
-          WAVESINK_PIPEWIRE_SONAME=libpipewire-0.3.so.999 \
-            timeout 20 xvfb-run -a ./squashfs-root/AppRun > preflight.log 2>&1
+          timeout 20 xvfb-run -a ./squashfs-root/AppRun > preflight.log 2>&1
           rc=$?
           set -e
           cat preflight.log
-          grep -q 'PipeWire is not installed' preflight.log
-          # 124 means it was still sitting on the dialog when the timeout fired.
+          grep -q 'Missing system libraries: libpipewire-0.3.so.999' preflight.log
+          # 124 means it was still showing the window when the timeout fired.
           # That is the whole point: a window the user can read, not a silent
-          # exit. A clean 0 or 1 would mean no dialog was shown.
+          # exit.
           [ "$rc" -eq 124 ]
 
       - name: Attach the Arch package

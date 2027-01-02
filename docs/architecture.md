@@ -3,7 +3,7 @@
 ## Runtime flow
 
 ```text
-Tauri commands / tray / control socket
+GPUI window / tray / control socket
           │
           ▼
       AppState
@@ -17,11 +17,11 @@ Tauri commands / tray / control socket
 
 The native backend owns PipeWire objects on one loop thread. Commands must
 talk through `AudioBackend`; they should not manipulate PipeWire proxies from
-Tauri command threads.
+command threads.
 
 ## Existing graph pieces worth reusing
 
-`src-tauri/src/audio/pw_native/thread.rs` already has:
+`engine/src/audio/pw_native/thread.rs` already has:
 
 - virtual channel sink creation/destruction
 - bus source/sink creation and membership links
@@ -52,8 +52,7 @@ refused change the UI refetches the model rather than guessing.
 
 `control/` serves `$XDG_RUNTIME_DIR/wavesink/control.sock` for stream
 controllers ([protocol](control-socket.md)). Its calls run the same `_on`
-command functions as the UI, then emit `control-changed` (or
-`profile-changed`) so the window refetches. A broadcaster pushes the state to
+command functions as the UI, then mark the state dirty. A broadcaster pushes the state to
 subscribers whenever it changes, and the level emitter keeps meters running
 while a subscriber wants them, even with the window in the tray.
 

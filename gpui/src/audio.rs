@@ -180,8 +180,11 @@ impl Client {
     }
 
     fn connect(&self) -> Result<UnixStream, String> {
-        let stream = UnixStream::connect(&self.0)
-            .map_err(|error| format!("Cannot reach the WaveSink audio engine: {error}"))?;
+        let stream = UnixStream::connect(&self.0).map_err(|error| {
+            // The AppImage opens this window when the engine cannot load.
+            std::env::var("WAVESINK_STARTUP_ERROR")
+                .unwrap_or_else(|_| format!("Cannot reach the WaveSink audio engine: {error}"))
+        })?;
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .map_err(|e| e.to_string())?;

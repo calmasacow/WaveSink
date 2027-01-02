@@ -12,20 +12,8 @@ updates:
 
   # Majors get their own group so one breaking bump can't hold up the
   # routine ones, but they still arrive as a single PR rather than one each.
-  - package-ecosystem: npm
-    directory: "/"
-    schedule:
-      interval: monthly
-    groups:
-      npm:
-        patterns: ["*"]
-        update-types: ["minor", "patch"]
-      npm-major:
-        patterns: ["*"]
-        update-types: ["major"]
-
   - package-ecosystem: cargo
-    directory: "/"
+    directories: ["/", "/gpui"]
     schedule:
       interval: monthly
     groups:

@@ -3,24 +3,20 @@
 ## Automated checks
 
 ```bash
-npm ci
-npm run build
-npm test -- --run
-cd src-tauri
-cargo check
-cargo test
+cargo test --locked
+cargo test --locked --manifest-path gpui/Cargo.toml
+cargo build --locked
+dbus-run-session -- python3 scripts/test-native-engine.py
 ```
 
-`cargo check` verifies the Tauri/Rust compilation. `cargo test` exercises the
-mock backend and persistence tests; it does not prove the live PipeWire graph.
+`cargo test` exercises the mock backend and persistence; the script runs the real
+engine on a private PipeWire server. Neither proves your live PipeWire graph.
 
 ## Live PipeWire smoke test
 
 Run the app with a working PipeWire and WirePlumber session:
 
-```bash
-npm run tauri dev
-```
+see the [build instructions](../gpui/README.md).
 
 Then verify:
 
